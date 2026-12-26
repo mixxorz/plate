@@ -1,0 +1,102 @@
+#include "stack.hpp"
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+
+namespace plate {
+const Choice *Layer::find(const QString &key) const {
+    for (const auto &c:choices) if(c.id==key) return &c;
+    return nullptr;
+}
+QStringList Stack::order() const {
+    QStringList ids;
+    for (auto &l:layers) ids<<l.id;
+    return ids;
+}
+void Stack::take(){
+    program=preview;
+    programOrder=order();
+}
+void Stack::reset(){
+    preview=program;
+    QList<Layer> original;
+    for(const auto &id:programOrder)
+        for(const auto &l:layers) if(l.id==id) original<<l;
+    for(const auto &l:layers) if(!programOrder.contains(l.id)) original<<l;
+    layers=original;
+}
+Layout Stack::memory() const {
+    Layout m;
+    for(const auto &l:layers) if(!l.independent) m[l.id]=preview.value(l.id);
+    return m;
+}
+void Stack::recall(const Layout &m){
+    for(const auto &l:layers)
+        if(!l.independent && m.contains(l.id)) preview[l.id]=m.value(l.id);
+}
+void Stack::erase(const QString &id){
+    if(program.value(id).visible) return;
+    layers.removeIf([&](auto &l){return id==l.id;});
+    for(auto &p:presets)p.layout.remove(id);
+    preview.remove(id);
+    program.remove(id);
+    programOrder.removeAll(id);
+}
+
+static QJsonObject encode(const Layout &m){
+    QJsonObject o;
+    for(auto it=m.begin();it!=m.end();++it){
+        auto &c=it.value();
+        auto b=c.box;
+        o[it.key()]=QJsonArray{c.choice,c.visible,b.x(),b.y(),b.width(),b.height(),c.fill};
+    }
+    return o;
+}
+static Layout decode(QJsonObject o){
+    Layout m;
+    for(auto it=o.begin();it!=o.end();++it){
+        auto a=it.value().toArray();
+        if(a.size()!=7)continue;
+        QRectF box(qBound(0.,a[2].toDouble(),98.),qBound(0.,a[3].toDouble(),98.),1,1);
+        box.setWidth(qBound(2.,a[4].toDouble(),100.-box.x()));
+        box.setHeight(qBound(2.,a[5].toDouble(),100.-box.y()));
+        m[it.key()]={a[0].toString(),a[1].toBool(),box,a[6].toBool()};
+    }
+    return m;
+}
+QByteArray Stack::save() const {
+    QJsonArray rows,memories;
+    for(auto &l:layers){
+        QJsonArray choices;
+        for(auto &c:l.choices)
+            choices.append(QJsonObject{{"name",c.name},{"source",c.source},{"subtitle",c.subtitle},{"id",c.id},{"title",c.title}});
+        rows.append(QJsonObject{{"name",l.name},{"id",l.id},{"choices",choices},{"independent",l.independent}});
+    }
+    for(auto &p:presets)memories.append(QJsonObject{{"name",p.name},{"layout",encode(p.layout)}});
+    return QJsonDocument(QJsonObject{{"version",1},{"layers",rows},{"presets",memories},{"preview",encode(preview)},{"program",encode(program)},{"order",QJsonArray::fromStringList(programOrder)}}).toJson(QJsonDocument::Compact);
+}
+bool Stack::load(const QByteArray &data){
+    auto root=QJsonDocument::fromJson(data).object();
+    if(root["version"].toInt()!=1||!root["layers"].isArray())return false;
+    Stack s;
+    for(auto r:root["layers"].toArray()){
+        auto o=r.toObject();
+        Layer l{o["name"].toString(),o["id"].toString()};
+        if(QUuid(l.id).isNull()||s.order().contains(l.id))return false;
+        l.independent=o["independent"].toBool();
+        for(auto v:o["choices"].toArray()){
+            auto c=v.toObject();
+            Choice ch{c["name"].toString(),c["source"].toString(),c["subtitle"].toString(),c["id"].toString(),c["title"].toBool()};
+            if(QUuid(ch.id).isNull()||ch.id!=QUuid(ch.id).toString(QUuid::WithoutBraces)||l.find(ch.id))return false;
+            l.choices<<ch;
+        }
+        s.layers<<l;
+    }
+    for(QJsonValue p:root["presets"].toArray())s.presets.append(Preset{p["name"].toString(),decode(p["layout"].toObject())});
+    s.preview=decode(root["preview"].toObject());
+    s.program=decode(root["program"].toObject());
+    for(auto id:root["order"].toArray())s.programOrder<<id.toString();
+    *this=s;
+    return true;
+}
+}
