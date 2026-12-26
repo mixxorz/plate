@@ -5,10 +5,13 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDir>
+#include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QInputDialog>
 #include <QLineEdit>
+#include <QMouseEvent>
 #include <QPainter>
+#include <QPointer>
 #include <QPushButton>
 #include <QTimer>
 #include <atomic>
@@ -18,10 +21,11 @@
 #include <obs-module.h>
 #include <obs.hpp>
 #include <util/platform.h>
+#include <vector>
 OBS_DECLARE_MODULE()
 namespace {
 QString dir;
-QWidget *window;
+QPointer<QWidget> window;
 QAction *tools;
 std::mutex frameLock;
 QImage latest;
@@ -133,6 +137,12 @@ void artwork() {
     image.fill(Qt::transparent);
     {
         QPainter p(&image);
+        p.fillRect(0, 0, 400, 120, QColor("#16edd0"));
+    }
+    save("banner");
+    image.fill(Qt::transparent);
+    {
+        QPainter p(&image);
         p.setRenderHint(QPainter::Antialiasing);
         p.setPen(Qt::NoPen);
         p.setBrush(QColor("#102725"));
@@ -180,6 +190,7 @@ void openPlate() {
     window->resize(1400, 960);
 }
 template <class T> T *widget(QString name) {
+    QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QApplication::processEvents();
     for (auto *w : window->findChildren<T *>(name))
         if (w->isVisible())
@@ -202,7 +213,9 @@ QPushButton *tile(int row, QString text) {
     return nullptr;
 }
 template <class T> T *dialog() {
-    for (auto *d : window->findChildren<T *>())
+    QApplication::processEvents();
+    const auto dialogs = window->findChildren<T *>();
+    for (T *d : std::vector<T *>(dialogs.crbegin(), dialogs.crend()))
         if (d->isVisible())
             return d;
     require(false, "dialog");
@@ -222,17 +235,14 @@ void image(QString name) {
 }
 void title(QString name, QString detail) {
     click("title");
-    auto *d = dialog<QDialog>();
-    auto fields = d->findChildren<QLineEdit *>();
-    require(fields.size() == 2, "title form");
-    fields.first()->setText(name);
-    fields.last()->setText(detail);
-    for (auto *b : d->findChildren<QPushButton *>())
-        if (b->isDefault()) {
-            b->click();
-            return;
-        }
-    require(false, "title OK");
+    auto *d = widget<QDialog>("titleEditor");
+    auto *primary = d->findChild<QLineEdit *>("titleName");
+    auto *secondary = d->findChild<QLineEdit *>("titleDetail");
+    auto *save = d->findChild<QPushButton *>("titleSave");
+    require(primary && secondary && save, "title editor fields");
+    primary->setText(name);
+    secondary->setText(detail);
+    save->click();
 }
 int delta(QImage a, QImage b, QRect r = QRect(0, 0, 320, 180)) {
     int total = 0;
@@ -257,6 +267,14 @@ void finish() {
     audio = nullptr;
     static_cast<QWidget *>(obs_frontend_get_main_window())->close();
 }
+void feed(const char *name) {
+    OBSSourceAutoRelease src = obs_get_source_by_uuid(deckId.toUtf8());
+    require(src, "shared presentation source");
+    OBSDataAutoRelease settings = obs_data_create();
+    obs_data_set_string(settings, "file", (dir + "/" + name + ".png").toUtf8());
+    // Simulates an external feed changing content, never a Plate action.
+    obs_source_update(src, settings);
+}
 void verifyC() {
     auto c = sample("split");
     require(delta(b, c) > 35, "C must actually air on fresh Cut");
@@ -268,9 +286,25 @@ void verifyC() {
     require(camera && slides && obs_source_showing(camera) && obs_source_showing(slides),
             "shared input identity");
     require(sound > before + 30, "audio continues during transition");
-    click("exit");
-    obs_frontend_save();
-    QTimer::singleShot(500, finish);
+    feed("banner");
+    QTimer::singleShot(700, [] {
+        click("layout1");
+        click("cut");
+        QTimer::singleShot(700, [] {
+            auto overlay = sample("overlay");
+            require(overlay.pixelColor(6, 6).green() > 190 && delta(a, overlay, {10, 42, 300, 130}) < 4,
+                    "alpha over camera");
+            feed("slides");
+            QTimer::singleShot(750, [] {
+                require(delta(b, sample("external")) < 4, "external feed stays live");
+                click("layout3");
+                click("cut");
+                click("exit");
+                obs_frontend_save();
+                QTimer::singleShot(600, finish);
+            });
+        });
+    });
 }
 void settle() {
     b = sample("B");
@@ -318,6 +352,16 @@ void live() {
     click("layer3");
     QTimer::singleShot(500, [] {
         require(window->grab().save(dir + "/Plate-Build.png"), "Build screenshot");
+        auto *view = widget<QWidget>("green");
+        auto drag = [view](QEvent::Type event, QPoint pos, Qt::MouseButton button) {
+            QMouseEvent e(event, pos, view->mapToGlobal(pos), button, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(view, &e);
+        };
+        QPoint here(view->width() * 7 / 8, view->height() / 2);
+        drag(QEvent::MouseButtonPress, here, Qt::LeftButton);
+        drag(QEvent::MouseMove, here - QPoint(35, 0), Qt::NoButton);
+        drag(QEvent::MouseButtonRelease, here - QPoint(35, 0), Qt::LeftButton);
+        require(widget<QDoubleSpinBox>("X")->value() < 74, "drag changes Preview geometry");
         click("layer1");
         title("Ari Vega", "Product strategist");
         click("layer0");
@@ -356,6 +400,20 @@ void arrange() {
     click("live");
     QTimer::singleShot(1600, live);
 }
+void switchCollections() {
+    openPlate();
+    obs_frontend_set_current_scene_collection("Spare");
+    QTimer::singleShot(750, [] {
+        require(!window, "previous stack released");
+        openPlate();
+        require(!widget<QPushButton>("cut")->isEnabled(), "other collection starts empty");
+        obs_frontend_set_current_scene_collection("Rehearsal");
+        QTimer::singleShot(1150, [] {
+            require(delta(sample("returned"), QImage(dir + "/A.png")) < 4, "collection round trip");
+            finish();
+        });
+    });
+}
 void start() {
     video_scale_info vi{VIDEO_FORMAT_RGBA, 320, 180, VIDEO_RANGE_FULL, VIDEO_CS_709};
     obs_add_raw_video_callback(&vi, video, nullptr);
@@ -379,7 +437,7 @@ void start() {
                     // Return to the original scene for the audio verification.
                     OBSSourceAutoRelease main = obs_get_source_by_name("Rehearsal");
                     obs_frontend_set_current_scene(main);
-                    QTimer::singleShot(800, finish);
+                    QTimer::singleShot(800, switchCollections);
                 });
             });
         });

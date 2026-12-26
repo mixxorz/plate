@@ -1,4 +1,5 @@
 """Launch actual OBS twice using an isolated scene collection and a test-only module."""
+
 import json
 import os
 from pathlib import Path
@@ -7,66 +8,128 @@ import subprocess
 import sys
 import tempfile
 
+
 def prepare(root):
     root.mkdir(parents=True)
+
     def put(file, value):
         dest = root / file
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(value if isinstance(value, str) else json.dumps(value))
 
-    config = ("[General]\nMacOSPermissionsDialogLastShown=1\nFirstRun=true\nEnableAutoUpdates=false\n"
-              "[Basic]\nProfile=Rehearsal\nProfileDir=Rehearsal\nSceneCollection=Rehearsal\n"
-              "SceneCollectionFile=Rehearsal\nConfigOnNewProfile=false\n")
+    config = (
+        "[General]\nMacOSPermissionsDialogLastShown=1\nFirstRun=true\nEnableAutoUpdates=false\n"
+        "[Basic]\nProfile=Rehearsal\nProfileDir=Rehearsal\nSceneCollection=Rehearsal\n"
+        "SceneCollectionFile=Rehearsal\nConfigOnNewProfile=false\n"
+    )
     put("global.ini", config)
     put("user.ini", config)
-    put("basic/profiles/Rehearsal/basic.ini",
-        "[General]\nName=Rehearsal\n[Video]\nBaseCX=1280\nBaseCY=720\nOutputCX=1280\nOutputCY=720\n")
-    put("basic/profiles/Rehearsal/service.json", {"type":"rtmp_custom","settings":{"server":"rtmp://127.0.0.1:1/test","key":"offline"}})
-    put("basic/scenes/Rehearsal.json", {
-        "name":"Rehearsal", "sources":[{"id":"scene","name":"Rehearsal","settings":{"items":[]}}],
-        "current_scene":"Rehearsal", "current_program_scene":"Rehearsal"})
-    put("plugin_config/obs-websocket/config.json",{"server_enabled":False,"first_load":False})
+    put(
+        "basic/profiles/Rehearsal/basic.ini",
+        "[General]\nName=Rehearsal\n[Video]\nBaseCX=1280\nBaseCY=720\nOutputCX=1280\nOutputCY=720\n",
+    )
+    put(
+        "basic/profiles/Rehearsal/service.json",
+        {
+            "type": "rtmp_custom",
+            "settings": {"server": "rtmp://127.0.0.1:1/test", "key": "offline"},
+        },
+    )
+    put(
+        "basic/scenes/Rehearsal.json",
+        {
+            "name": "Rehearsal",
+            "sources": [
+                {"id": "scene", "name": "Rehearsal", "settings": {"items": []}}
+            ],
+            "current_scene": "Rehearsal",
+            "current_program_scene": "Rehearsal",
+        },
+    )
+    put(
+        "basic/scenes/Spare.json",
+        {
+            "name": "Spare",
+            "sources": [{"id": "scene", "name": "Spare", "settings": {"items": []}}],
+            "current_scene": "Spare",
+            "current_program_scene": "Spare",
+        },
+    )
+    put(
+        "plugin_config/obs-websocket/config.json",
+        {"server_enabled": False, "first_load": False},
+    )
+
 
 def check(root, cmd, cwd, env, data):
     env["PLATE_REHEARSAL"] = str(data)
     for launch in range(2):
         if launch:
-            env["PLATE_RESTART"]="1"
+            env["PLATE_RESTART"] = "1"
         log = data / f"obs-{launch}.log"
         old = set((root / "logs").glob("*.txt"))
         with log.open("wb") as f:
-            child = subprocess.run([*cmd, "--multi", "--disable-updater", "--disable-shutdown-check",
-                                    "--disable-missing-files-check"], cwd=cwd, env=env, stdout=f,
-                                    stderr=subprocess.STDOUT, timeout=180)
+            child = subprocess.run(
+                [
+                    *cmd,
+                    "--multi",
+                    "--disable-updater",
+                    "--disable-shutdown-check",
+                    "--disable-missing-files-check",
+                ],
+                cwd=cwd,
+                env=env,
+                stdout=f,
+                stderr=subprocess.STDOUT,
+                timeout=180,
+            )
         text = log.read_text(errors="replace")
         for file in set((root / "logs").glob("*.txt")) - old:
             text += file.read_text(errors="replace")
-        if child.returncode or "[rehearsal] PASS" not in text or "[rehearsal] FAIL" in text or "Not all sources were cleared" in text:
+        if (
+            child.returncode
+            or "[rehearsal] PASS" not in text
+            or "[rehearsal] FAIL" in text
+            or "Not all sources were cleared" in text
+        ):
             print(text[-7000:], flush=True)
             raise RuntimeError(f"OBS failed ({child.returncode})")
-        print(next(line for line in text.splitlines() if "[rehearsal] PASS" in line), flush=True)
-        saved=json.loads((root/"basic/scenes/Rehearsal.json").read_text())
-        stack=json.loads(saved["modules"]["plate"])
+        print(
+            next(line for line in text.splitlines() if "[rehearsal] PASS" in line),
+            flush=True,
+        )
+        saved = json.loads((root / "basic/scenes/Rehearsal.json").read_text())
+        stack = json.loads(saved["modules"]["plate"])
         assert len(stack["presets"]) == 4
         for name in ["Presentation", "Main camera"]:
-            matches=[s for s in saved["sources"] if s["name"]==name]
-            assert len(matches)==1
-            assert any(c["source"]==matches[0]["uuid"] for l in stack["layers"] for c in l["choices"])
+            matches = [s for s in saved["sources"] if s["name"] == name]
+            assert len(matches) == 1
+            assert any(
+                c["source"] == matches[0]["uuid"]
+                for l in stack["layers"]
+                for c in l["choices"]
+            )
 
-if __name__=="__main__":
+
+if __name__ == "__main__":
     assert sys.platform.startswith("linux")
-    home=Path(tempfile.mkdtemp(prefix="plate-"))
+    home = Path(tempfile.mkdtemp(prefix="plate-"))
     print(home, flush=True)
-    root=home/".config/obs-studio"
+    root = home / ".config/obs-studio"
     prepare(root)
-    for name in ("plate","plate-test"):
-        dest=root/"plugins"/name/"bin/64bit"
+    for name in ("plate", "plate-test"):
+        dest = root / "plugins" / name / "bin/64bit"
         dest.mkdir(parents=True)
-        shutil.copy2(Path("build")/(name+".so"),dest)
-    if len(sys.argv)>1:
-        shutil.copy2(sys.argv[1],home/"camera.png")
-    obs=Path(shutil.which("obs")).resolve()
-    env=dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home/".config"),
-             XDG_CACHE_HOME=str(home/".cache"), XDG_DATA_HOME=str(home/".local/share"),
-             LIBGL_ALWAYS_SOFTWARE="1")
-    check(root,[obs],obs.parent.parent,env,home)
+        shutil.copy2(Path("build") / (name + ".so"), dest)
+    if len(sys.argv) > 1:
+        shutil.copy2(sys.argv[1], home / "camera.png")
+    obs = Path(shutil.which("obs")).resolve()
+    env = dict(
+        os.environ,
+        HOME=str(home),
+        XDG_CONFIG_HOME=str(home / ".config"),
+        XDG_CACHE_HOME=str(home / ".cache"),
+        XDG_DATA_HOME=str(home / ".local/share"),
+        LIBGL_ALWAYS_SOFTWARE="1",
+    )
+    check(root, [obs], obs.parent.parent, env, home)

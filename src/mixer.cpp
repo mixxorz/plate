@@ -22,8 +22,13 @@ void render(void *, gs_effect_t *) {
         std::lock_guard guard(outputMutex);
         ref = current;
     }
-    if (ref)
+    // A third-party clone or filter can point back at Plate indirectly.
+    static thread_local bool rendering = false;
+    if (ref && !rendering) {
+        rendering = true;
         obs_source_video_render(ref);
+        rendering = false;
+    }
 }
 QString graphicsPath() {
     char *path = obs_module_config_path("graphics");
@@ -66,6 +71,22 @@ bool storeGraphic(const Choice &c, const QImage &image) {
         return false;
     QSaveFile f(file(c));
     return f.open(QIODevice::WriteOnly) && image.save(&f, "PNG") && f.commit();
+}
+// Crop only the thumbnail, keeping the transparent canvas intact on both buses.
+QImage graphicTile(const Choice &c) {
+    QImage image(file(c));
+    if (image.isNull())
+        return {};
+    auto small = image.scaled(640, 360, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+                     .convertToFormat(QImage::Format_ARGB32);
+    QRect content;
+    for (int y = 0; y < small.height(); ++y) {
+        auto *row = reinterpret_cast<const QRgb *>(small.constScanLine(y));
+        for (int x = 0; x < small.width(); ++x)
+            if (qAlpha(row[x]) > 20)
+                content |= QRect(x, y, 1, 1);
+    }
+    return small.copy(content).scaled(216, 116, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 }
 QImage nameplate(const Choice &c) {
     QImage image(1920, 1080, QImage::Format_ARGB32_Premultiplied);
@@ -122,6 +143,38 @@ OBSSource Mixer::resolve(const Choice &c) {
     OBSSourceAutoRelease graphic = obs_source_create_private("image_source", c.name.toUtf8(), settings);
     return graphic.Get();
 }
+static void frame(obs_sceneitem_t *item, const Cue &cue, QSize size) {
+    auto box = cue.box;
+    vec2 pos, bounds;
+    vec2_set(&pos, box.x() * size.width() / 100., box.y() * size.height() / 100.);
+    vec2_set(&bounds, box.width() * size.width() / 100., box.height() * size.height() / 100.);
+    obs_sceneitem_defer_update_begin(item);
+    obs_sceneitem_set_alignment(item, OBS_ALIGN_LEFT | OBS_ALIGN_TOP);
+    obs_sceneitem_set_pos(item, &pos);
+    obs_sceneitem_set_bounds(item, &bounds);
+    obs_sceneitem_set_bounds_alignment(item, OBS_ALIGN_CENTER);
+    obs_sceneitem_set_bounds_type(item, cue.fill ? OBS_BOUNDS_SCALE_OUTER : OBS_BOUNDS_SCALE_INNER);
+    obs_sceneitem_set_bounds_crop(item, cue.fill);
+    obs_sceneitem_defer_update_end(item);
+}
+// The draft is distinct from Program, so dragging only needs to reframe one item.
+void Mixer::moveFrame(const QString &layer) {
+    struct Move {
+        QString layer;
+        Cue cue;
+    } move{layer, state.preview.value(layer)};
+    obs_scene_enum_items(
+        preview,
+        [](obs_scene_t *, obs_sceneitem_t *item, void *ptr) {
+            auto &change = *static_cast<Move *>(ptr);
+            OBSDataAutoRelease settings = obs_sceneitem_get_private_settings(item);
+            if (change.layer != QString::fromUtf8(obs_data_get_string(settings, "plate_layer")))
+                return true;
+            frame(item, change.cue, canvas());
+            return false;
+        },
+        &move);
+}
 OBSScene Mixer::compose(const Layout &layout, const QStringList &order, QStringList &absent) {
     OBSSceneAutoRelease scene = obs_scene_create_private("Plate composition");
     auto size = canvas();
@@ -137,18 +190,10 @@ OBSScene Mixer::compose(const Layout &layout, const QStringList &order, QStringL
                     absent << l.name;
             continue;
         }
-        auto box = cue.box;
-        vec2 pos, bounds;
-        vec2_set(&pos, box.x() * size.width() / 100., box.y() * size.height() / 100.);
-        vec2_set(&bounds, box.width() * size.width() / 100., box.height() * size.height() / 100.);
-        obs_sceneitem_defer_update_begin(item);
-        obs_sceneitem_set_alignment(item, OBS_ALIGN_LEFT | OBS_ALIGN_TOP);
-        obs_sceneitem_set_pos(item, &pos);
-        obs_sceneitem_set_bounds(item, &bounds);
-        obs_sceneitem_set_bounds_alignment(item, OBS_ALIGN_CENTER);
-        obs_sceneitem_set_bounds_type(item, cue.fill ? OBS_BOUNDS_SCALE_OUTER : OBS_BOUNDS_SCALE_INNER);
-        obs_sceneitem_set_bounds_crop(item, cue.fill);
-        obs_sceneitem_defer_update_end(item);
+        obs_data_t *settings = obs_sceneitem_get_private_settings(item);
+        obs_data_set_string(settings, "plate_layer", it->toUtf8());
+        obs_data_release(settings);
+        frame(item, cue, size);
     }
     return scene.Get();
 }

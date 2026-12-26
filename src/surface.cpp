@@ -137,27 +137,31 @@ class Shot : public QPushButton {
         p.setBrush(QColor("#171a20"));
         p.drawRoundedRect(rect().adjusted(1, 1, -1, -1), 5, 5);
         p.setRenderHint(QPainter::SmoothPixmapTransform);
-        if (!picture.isNull())
-            p.drawImage(QRect(4, 4, width() - 8, height() - 27), picture);
-        else {
+        if (!picture.isNull()) {
+            auto size = picture.size().scaled(QSize(96, 50), Qt::KeepAspectRatio);
+            p.drawImage(QRect(6 + (96 - size.width()) / 2, (height() - size.height()) / 2, size.width(),
+                              size.height()),
+                        picture);
+        } else {
             p.setPen(QColor("#a5adbb"));
-            p.drawText(rect().adjusted(0, 0, 0, -18), Qt::AlignCenter,
+            p.drawText(rect().adjusted(0, 11, 0, -15), Qt::AlignCenter,
                        missing        ? "Unavailable"
                        : id.isEmpty() ? "—"
                                       : "…");
         }
         p.setPen(Qt::white);
-        p.drawText(rect().adjusted(7, height() - 23, -6, 0), Qt::AlignCenter,
-                   fontMetrics().elidedText(text(), Qt::ElideRight, width() - 14));
-        int x = 5;
+        int left = id.isEmpty() ? 4 : 107;
+        p.drawText(rect().adjusted(left, id.isEmpty() ? 38 : 24, -4, -5), Qt::AlignCenter,
+                   fontMetrics().elidedText(text(), Qt::ElideRight, width() - left - 5));
+        int x = left + 5;
         auto tally = [&](QColor c, QString t) {
-            p.fillRect(x, 5, 31, 16, c);
+            p.fillRect(x, 8, 31, 16, c);
             QFont f = font();
             f.setPixelSize(10);
             f.setBold(true);
             p.setFont(f);
             p.setPen(QColor("#12151b"));
-            p.drawText(QRect(x, 5, 31, 16), Qt::AlignCenter, t);
+            p.drawText(QRect(x, 8, 31, 16), Qt::AlignCenter, t);
             x += 33;
         };
         if (pv)
@@ -171,7 +175,7 @@ class Shot : public QPushButton {
     QImage picture;
     bool missing = false;
     Shot(QString key, QString name, bool a, bool b) : QPushButton(name), pv(a), pg(b), id(key) {
-        setFixedSize(key.isEmpty() ? 80 : 108, 68);
+        setFixedSize(key.isEmpty() ? 82 : 207, 68);
         setCursor(Qt::PointingHandCursor);
         setToolTip(name + "  ·  Stage in Preview");
         setAccessibleName(name + (pv ? " Preview" : "") + (pg ? " Program" : ""));
@@ -190,6 +194,7 @@ Surface::Surface(Mixer &m, QWidget *owner) : QWidget(owner, Qt::Window), mix(m),
     QWidget#plate QLabel[role=caption] {color:#a9b3c1; font-weight:600; font-size:12px; letter-spacing:1px;}
     QWidget#plate QLabel[role=green] {color:#59e0af; font-weight:700; letter-spacing:1px;}
     QWidget#plate QLabel[role=red] {color:#ff747b; font-weight:700; letter-spacing:1px;}
+    QWidget#plate QLabel[role=layer] {font-size:14px;font-weight:600;}
     QWidget#plate QLabel[role=status] {color:#bac4d1;}
     QWidget#plate QPushButton {background:#303640; border:1px solid #414956; padding:7px 12px; border-radius:5px; font-weight:600;}
     QWidget#plate QCheckBox::indicator {width:16px;height:16px;border:1px solid #65707c; background:#16191f;border-radius:4px;}
@@ -235,7 +240,9 @@ Surface::Surface(Mixer &m, QWidget *owner) : QWidget(owner, Qt::Window), mix(m),
     auto *monitors = line(nullptr, 12);
     auto bus = [&](Screen *&view, QString text, QString role) {
         auto *col = line<QVBoxLayout>(nullptr, 5);
-        col->addWidget(label(text, role));
+        auto *title = label(text, role);
+        (role == "green" ? previewTitle : programTitle) = title;
+        col->addWidget(title);
         view = new Screen;
         view->setObjectName(role);
         col->addWidget(view, 1);
@@ -246,6 +253,7 @@ Surface::Surface(Mixer &m, QWidget *owner) : QWidget(owner, Qt::Window), mix(m),
     left->addLayout(monitors, 9);
     auto *bar = line();
     bar->addWidget(status = label("", "status"), 1);
+    status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     bar->addWidget(button("Reset Preview", "reset", [this] {
         s.reset();
         changed();
@@ -282,8 +290,9 @@ Surface::Surface(Mixer &m, QWidget *owner) : QWidget(owner, Qt::Window), mix(m),
     auto *stackHeader = line();
     stackHeader->addWidget(label("LAYERS"));
     stackHeader->addStretch();
-    stackHeader->addWidget(label("PVW", "green"));
-    stackHeader->addWidget(label("PGM", "red"));
+    stackHeader->addWidget(label("PVW   Preview", "green"));
+    stackHeader->addSpacing(10);
+    stackHeader->addWidget(label("PGM   Program", "red"));
     add = button("+ Add layer", "addLayer", [this] {
         ask("Layer name", "", [this](QString n) {
             Layer l{n};
@@ -381,6 +390,23 @@ void Surface::changed() {
     redraw();
 }
 void Surface::redraw() {
+    auto matched = [this](const Layout &bus) {
+        for (const auto &p : s.presets) {
+            bool same = true, any = false;
+            for (const auto &l : s.layers) {
+                if (l.independent || !p.layout.contains(l.id))
+                    continue;
+                any = true;
+                if (!(bus.value(l.id) == p.layout.value(l.id)))
+                    same = false;
+            }
+            if (any && same)
+                return QString("    /    ") + shortName(p.name, 165);
+        }
+        return QString();
+    };
+    previewTitle->setText("●  PREVIEW" + matched(s.preview));
+    programTitle->setText("●  PROGRAM" + matched(s.program));
     live->setChecked(!editing);
     build->setChecked(editing);
     add->setVisible(editing);
@@ -450,11 +476,38 @@ void Surface::drawLayers() {
             h->addWidget(shot, 0, Qt::AlignVCenter);
         };
         tile({}, "Off");
-        for (const auto &choice : l.choices)
+        for (const auto &choice : l.choices) {
+            if (choice.source.isEmpty() && !cache.contains(choice.id) && mix.choices().value(choice.id))
+                cache[choice.id] = graphicTile(choice);
             tile(choice.id, choice.name);
+        }
         if (l.choices.isEmpty())
             h->addWidget(label(editing ? "Select this layer to add content" : "No choices", "status"));
         h->addStretch();
+        if (!editing) {
+            auto format = [](Cue c) {
+                if (!c.visible)
+                    return QString("Off");
+                if (c.box == QRectF(0, 0, 100, 100) && !c.fill)
+                    return QString("Full frame");
+                return QString("%1% × %2%   %3")
+                    .arg(qRound(c.box.width()))
+                    .arg(qRound(c.box.height()))
+                    .arg(c.fill ? "Crop" : "Fit");
+            };
+            auto *tallies = line<QVBoxLayout>(nullptr, 4);
+            for (bool pv : {true, false}) {
+                auto *lineItem = line();
+                auto *tag = label(pv ? "PVW" : "PGM", pv ? "green" : "red");
+                tag->setFixedWidth(44);
+                lineItem->addWidget(tag);
+                auto *value = label(format(pv ? a : b), "status");
+                value->setFixedWidth(145);
+                lineItem->addWidget(value);
+                tallies->addLayout(lineItem);
+            }
+            h->addLayout(tallies);
+        }
         row->setFixedHeight(78);
         list->addWidget(row);
         ++idx;
@@ -558,12 +611,15 @@ void Surface::inspect() {
     for (int n = 0; n < 4; ++n) {
         auto *field = new QDoubleSpinBox;
         field->setObjectName(labels[n]);
+        field->setButtonSymbols(QAbstractSpinBox::NoButtons);
         field->setDecimals(2);
         field->setRange(n < 2 ? 0 : 2, n < 2 ? 98 : 100);
         field->setValue(values[n]);
         grid->addWidget(label(labels[n]), n / 2, 2 * (n % 2));
         grid->addWidget(field, n / 2, 2 * (n % 2) + 1);
-        connect(field, &QDoubleSpinBox::editingFinished, this, [this, n, field] {
+        connect(field, &QDoubleSpinBox::editingFinished, this, [this, n, field, initial = field->value()] {
+            if (field->value() == initial)
+                return;
             auto &box = s.preview[selected].box;
             double value = field->value();
             auto old = box;
@@ -619,9 +675,7 @@ void Surface::inspect() {
                 changed();
                 return;
             }
-            mix.refresh();
-            if (monitor)
-                monitor->update(mix);
+            mix.moveFrame(selected);
         };
     }
     auto *hint = label("Drag on Preview to move. Drag the lower right corner to resize.", "status");
@@ -632,8 +686,11 @@ void Surface::inspect() {
     auto *mem = new QComboBox;
     mem->setMinimumContentsLength(14);
     mem->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    for (auto &p : s.presets)
+    for (auto &p : s.presets) {
         mem->addItem(p.name);
+        if (p.layout == s.memory())
+            mem->setCurrentIndex(mem->count() - 1);
+    }
     v->addWidget(mem);
     auto *organize = line(nullptr, 5);
     auto *update = button("Replace", "replace", [this, mem] {
@@ -730,6 +787,9 @@ void Surface::title() {
     d->setWindowTitle("New lower third");
     auto *form = new QFormLayout(d);
     auto *name = new QLineEdit, *detail = new QLineEdit;
+    d->setObjectName("titleEditor");
+    name->setObjectName("titleName");
+    detail->setObjectName("titleDetail");
     name->setMinimumWidth(280);
     if (auto *c = layer()->find(s.preview.value(selected).choice); c && c->title) {
         name->setText(c->name);
@@ -738,6 +798,7 @@ void Surface::title() {
     form->addRow("Name", name);
     form->addRow("Detail", detail);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    buttons->button(QDialogButtonBox::Ok)->setObjectName("titleSave");
     form->addRow(buttons);
     connect(buttons, &QDialogButtonBox::rejected, d, &QDialog::reject);
     connect(buttons, &QDialogButtonBox::accepted, d, [this, d, name, detail] {

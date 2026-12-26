@@ -12,6 +12,7 @@ bool supported(obs_source_t *);
 bool outputActive();
 void registerOutput();
 bool storeGraphic(const Choice &, const QImage &);
+QImage graphicTile(const Choice &);
 QImage nameplate(const Choice &);
 
 class Mixer : public QObject {
@@ -30,6 +31,7 @@ class Mixer : public QObject {
     ~Mixer() override;
     void initialize();
     void refresh();
+    void moveFrame(const QString &layer);
     void watch(bool);
     bool take(int duration);
     bool busy() const { return completion.isActive(); }

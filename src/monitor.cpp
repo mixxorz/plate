@@ -31,9 +31,14 @@ void Monitor::update(const Mixer &m) {
     Feed next;
     next.preview = m.draft();
     next.program = m.output();
-    for (auto it = m.choices().begin(); it != m.choices().end(); ++it)
-        if (it.value())
-            next.tiles.append(Tile{it.key(), it.value()});
+    for (const auto &l : m.state.layers)
+        for (const auto &c : l.choices) {
+            if (c.source.isEmpty())
+                continue;
+            auto source = m.choices().value(c.id);
+            if (source)
+                next.tiles.append(Tile{c.id, source});
+        }
     std::lock_guard guard(mutex);
     feed = next;
 }

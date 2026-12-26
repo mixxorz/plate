@@ -1,4 +1,5 @@
 """Exercise both extracted desktop packages. Run exclusively in disposable hosted CI."""
+
 import hashlib
 import json
 import os
@@ -9,12 +10,18 @@ import sys
 from tempfile import TemporaryDirectory
 from run import prepare, check
 
-if os.getenv("RUNNER_ENVIRONMENT") != "github-hosted" or os.getenv("GITHUB_ACTIONS") != "true":
+if (
+    os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"
+    or os.getenv("GITHUB_ACTIONS") != "true"
+):
     raise RuntimeError("Requires an isolated GitHub-hosted runner")
 mac = sys.platform == "darwin"
 build = Path("build/Release").resolve()
+
+
 def run(*args):
     subprocess.run(args, check=True, timeout=330)
+
 
 for tag, files in json.loads(Path("tests/downloads.json").read_text()).items():
     for suffix, digest in files.items():
@@ -25,14 +32,29 @@ for tag, files in json.loads(Path("tests/downloads.json").read_text()).items():
         with TemporaryDirectory() as work:
             base = Path(work).resolve()
             archive = base / name
-            run("curl", "-fsSL", "--retry", "3", "-o", archive,
-                f"https://github.com/obsproject/obs-studio/releases/download/{tag}/{name}")
+            run(
+                "curl",
+                "-fsSL",
+                "--retry",
+                "3",
+                "-o",
+                archive,
+                f"https://github.com/obsproject/obs-studio/releases/download/{tag}/{name}",
+            )
             with archive.open("rb") as f:
                 if hashlib.file_digest(f, "sha256").hexdigest() != digest:
                     raise RuntimeError("Unexpected OBS download digest")
             if mac:
                 mount = base / "mount"
-                run("hdiutil", "attach", archive, "-readonly", "-nobrowse", "-mountpoint", mount)
+                run(
+                    "hdiutil",
+                    "attach",
+                    archive,
+                    "-readonly",
+                    "-nobrowse",
+                    "-mountpoint",
+                    mount,
+                )
                 try:
                     run("ditto", mount / "OBS.app", base / "OBS.app")
                 finally:
@@ -41,21 +63,37 @@ for tag, files in json.loads(Path("tests/downloads.json").read_text()).items():
                 prepare(root)
                 package = base / "plugin"
                 run("ditto", "-x", "-k", "plate-macos.zip", package)
-                run("codesign", "--verify", "--deep", "--strict", package / "plate.plugin")
-                for path in (package/"plate.plugin", build/"plate-test.plugin"):
+                run(
+                    "codesign",
+                    "--verify",
+                    "--deep",
+                    "--strict",
+                    package / "plate.plugin",
+                )
+                for path in (package / "plate.plugin", build / "plate-test.plugin"):
                     run("ditto", path, root / "plugins" / path.name)
                 cwd = base / "OBS.app/Contents/MacOS"
-                cmd = ["/usr/bin/arch", "-arm64" if "Apple" in name else "-x86_64", cwd/"OBS"]
+                cmd = [
+                    "/usr/bin/arch",
+                    "-arm64" if "Apple" in name else "-x86_64",
+                    cwd / "OBS",
+                ]
             else:
                 root = base / "config/obs-studio"
                 prepare(root)
-                run("7z", "x", "-y", archive, "-o"+str(base))
-                run("7z", "x", "-y", "plate-windows-x64.zip", "-o"+str(base))
-                shutil.copy2(build/"plate-test.dll", base/"obs-plugins/64bit")
+                run("7z", "x", "-y", archive, "-o" + str(base))
+                run("7z", "x", "-y", "plate-windows-x64.zip", "-o" + str(base))
+                shutil.copy2(build / "plate-test.dll", base / "obs-plugins/64bit")
                 cwd = base / "bin/64bit"
-                cmd = [cwd/"obs64.exe", "--portable"]
-            env={k:v for k,v in os.environ.items() if not k.upper().startswith(("QT_", "QML", "DYLD_", "OBS_"))}
-            env["PATH"]="/usr/bin:/bin" if mac else os.environ["SystemRoot"] + r"\System32"
+                cmd = [cwd / "obs64.exe", "--portable"]
+            env = {
+                k: v
+                for k, v in os.environ.items()
+                if not k.upper().startswith(("QT_", "QML", "DYLD_", "OBS_"))
+            }
+            env["PATH"] = (
+                "/usr/bin:/bin" if mac else os.environ["SystemRoot"] + r"\System32"
+            )
             check(root, cmd, cwd, env, base)
             if mac:
                 # prepare() exclusively created the directory on this disposable runner.

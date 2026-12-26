@@ -22,7 +22,7 @@ class Surface : public QWidget {
     QScrollArea *rows, *layouts;
     QHBoxLayout *body;
     QWidget *inspector = nullptr;
-    QLabel *output, *status;
+    QLabel *output, *status, *previewTitle, *programTitle;
     QString selected, message;
     bool editing = false;
     int duration = 400;
