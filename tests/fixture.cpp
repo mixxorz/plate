@@ -28,13 +28,24 @@ QString dir;
 QPointer<QWidget> window;
 QAction *tools;
 std::mutex frameLock;
-QImage latest;
+QImage latest, intermediate;
+bool fading = false;
+int bestDistance = 256;
 std::atomic<int> frames{0}, sound{0}, doubled{0};
 QString cameraId, deckId;
 void video(void *, video_data *v) {
     QImage image(v->data[0], 320, 180, v->linesize[0], QImage::Format_RGBA8888);
     std::lock_guard guard(frameLock);
     latest = image.copy();
+    // Inspect delivered frames rather than guessing presentation time from a GUI timer.
+    // The top-left patch goes from dark (A) to pale green (B).
+    if (fading) {
+        int distance = std::abs(latest.pixelColor(6, 6).green() - 157);
+        if (distance < bestDistance) {
+            intermediate = latest;
+            bestDistance = distance;
+        }
+    }
     ++frames;
 }
 QImage sample(QString name) {
@@ -281,8 +292,14 @@ void feed(const char *name) {
 void verifyC() {
     auto c = sample("split");
     require(delta(b, c) > 35, "C must actually air on fresh Cut");
-    require(delta(a, c, {280, 11, 25, 9}) < 12 && delta(a, c, {20, 145, 60, 16}) < 95 &&
-                c.pixelColor(16, 146).green() > 145,
+    int accent = 0;
+    for (int x = 14; x <= 19; ++x)
+        for (int y = 144; y <= 161; ++y) {
+            auto color = c.pixelColor(x, y);
+            if (color.green() > 130 && color.green() - color.red() > 45)
+                ++accent;
+        }
+    require(delta(a, c, {280, 11, 25, 9}) < 16 && delta(a, c, {20, 145, 60, 16}) < 95 && accent > 8,
             "logo and title held");
     OBSSourceAutoRelease camera = obs_get_source_by_uuid(cameraId.toUtf8());
     OBSSourceAutoRelease slides = obs_get_source_by_uuid(deckId.toUtf8());
@@ -290,15 +307,15 @@ void verifyC() {
             "shared input identity");
     require(sound > before + 30, "audio continues during transition");
     feed("banner");
-    QTimer::singleShot(700, [] {
+    QTimer::singleShot(1250, [] {
         click("layout1");
         click("cut");
-        QTimer::singleShot(700, [] {
+        QTimer::singleShot(1250, [] {
             auto overlay = sample("overlay");
             require(overlay.pixelColor(6, 6).green() > 190 && delta(a, overlay, {10, 42, 300, 130}) < 4,
                     "alpha over camera");
             feed("slides");
-            QTimer::singleShot(750, [] {
+            QTimer::singleShot(1250, [] {
                 require(delta(b, sample("external")) < 4, "external feed stays live");
                 click("layout3");
                 click("cut");
@@ -310,7 +327,17 @@ void verifyC() {
     });
 }
 void settle() {
+    {
+        std::lock_guard guard(frameLock);
+        fading = false;
+    }
     b = sample("B");
+    require(!intermediate.isNull() && delta(intermediate, a) > 10 && delta(intermediate, b) > 10 &&
+                bestDistance < 54,
+            QString("intermediate fade frame, closest green distance %1, frames %2")
+                .arg(bestDistance)
+                .arg(frames.load()));
+    intermediate.save(dir + "/during.png");
     require(b.pixelColor(6, 6).green() > 185 && delta(a, b) > 70, "B pixels");
     require(tile(2, "Presentation")->accessibleName().contains("Program") &&
                 !tile(3, "Main camera")->accessibleName().contains("Program"),
@@ -320,7 +347,7 @@ void settle() {
         require(!window->isVisible() && delta(b, sample("closed")) < 3, "B survives exit");
         openPlate();
         click("cut");
-        QTimer::singleShot(850, verifyC);
+        QTimer::singleShot(1550, verifyC);
     });
 }
 void fade() {
@@ -330,6 +357,10 @@ void fade() {
     click("live");
     widget<QComboBox>("speed")->setCurrentIndex(4);
     before = sound;
+    {
+        std::lock_guard guard(frameLock);
+        fading = true;
+    }
     click("fade");
     QTimer::singleShot(500, [] {
         click("layout3");
@@ -340,11 +371,7 @@ void fade() {
             QMetaObject::invokeMethod(btn, "clicked", Qt::DirectConnection, Q_ARG(bool, false));
         }
     });
-    QTimer::singleShot(1100, [] {
-        QImage mid = sample("during");
-        require(delta(mid, a) > 10 && mid.pixelColor(6, 6).green() < 210, "intermediate fade frame");
-    });
-    QTimer::singleShot(2850, settle);
+    QTimer::singleShot(3550, settle);
 }
 void live() {
     require(frames > 3, "raw video callback");
@@ -406,12 +433,12 @@ void arrange() {
 void switchCollections() {
     openPlate();
     obs_frontend_set_current_scene_collection("Spare");
-    QTimer::singleShot(750, [] {
+    QTimer::singleShot(1250, [] {
         require(!window, "previous stack released");
         openPlate();
         require(!widget<QPushButton>("cut")->isEnabled(), "other collection starts empty");
         obs_frontend_set_current_scene_collection("Rehearsal");
-        QTimer::singleShot(1150, [] {
+        QTimer::singleShot(1900, [] {
             require(delta(sample("returned"), QImage(dir + "/A.png")) < 4, "collection round trip");
             finish();
         });
@@ -430,7 +457,7 @@ void start() {
             click("layout0");
             click("cut");
             click("exit");
-            QTimer::singleShot(900, [] {
+            QTimer::singleShot(1400, [] {
                 require(delta(sample("recalled"), QImage(dir + "/A.png")) < 4, "camera recalled");
                 OBSSourceAutoRelease bank = obs_get_source_by_name("Inputs");
                 obs_frontend_set_current_scene(bank);

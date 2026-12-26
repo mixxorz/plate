@@ -24,9 +24,11 @@ def prepare(root):
     )
     put("global.ini", config)
     put("user.ini", config)
+    # Use a smaller 16:9 canvas on the hosted Mac to limit rendering delays.
+    w, h = (640, 360) if sys.platform == "darwin" else (1280, 720)
     put(
         "basic/profiles/Rehearsal/basic.ini",
-        "[General]\nName=Rehearsal\n[Video]\nBaseCX=1280\nBaseCY=720\nOutputCX=1280\nOutputCY=720\n",
+        f"[General]\nName=Rehearsal\n[Video]\nBaseCX={w}\nBaseCY={h}\nOutputCX={w}\nOutputCY={h}\n",
     )
     put(
         "basic/profiles/Rehearsal/service.json",
@@ -75,13 +77,12 @@ def check(root, cmd, cwd, env, data):
                     "--multi",
                     "--disable-updater",
                     "--disable-shutdown-check",
-                    "--disable-missing-files-check",
                 ],
                 cwd=cwd,
                 env=env,
                 stdout=f,
                 stderr=subprocess.STDOUT,
-                timeout=180,
+                timeout=300 if sys.platform == "darwin" else 180,
             )
         text = log.read_text(errors="replace")
         for file in set((root / "logs").glob("*.txt")) - old:
