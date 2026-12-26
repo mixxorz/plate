@@ -34,6 +34,7 @@ class Surface : public QObject {
     Panel panel(const char *, const char *, QString);
     void poll();
     void draw();
+    void reorder(int bank, const QString &layer, int from, int to);
     void updatePicture(const Thumbnail &);
     void stage(const std::function<void(Stack &)> &);
     void editLayer(QString, const std::function<void(Layer &, Cue &)> &);

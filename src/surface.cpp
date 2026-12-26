@@ -1,4 +1,5 @@
 #include "surface.hpp"
+#include "reorder.hpp"
 #include <QApplication>
 #include <QCheckBox>
 #include <QDialogButtonBox>
@@ -236,6 +237,26 @@ void Surface::editLayer(QString id, const std::function<void(Layer &, Cue &)> &e
                 edit(l, s.preview[id]);
     });
 }
+void Surface::reorder(int bank, const QString &layer, int from, int to) {
+    if (!mix)
+        return;
+    // A hotkey can start a transition between mouse press and release.
+    if (mix->sync() || !mix->editable() || mix->route.preview != bank || !unavailable.isEmpty()) {
+        draw();
+        return;
+    }
+    if (layer.isEmpty()) {
+        stage([=](Stack &s) { s.layers.move(from, to); });
+    } else {
+        // Shot order is presentation only. Keep the native item selection intact.
+        const auto row = mix->state.order().indexOf(layer);
+        if (row < 0)
+            return;
+        mix->state.layers[row].choices.move(from, to);
+        draw();
+    }
+    obs_frontend_save();
+}
 void Surface::draw() {
     if (!layers.root || !layouts.root || !mix)
         return;
@@ -324,6 +345,11 @@ void Surface::draw() {
     }
     auto *preview = bus(s, r.preview), *program = bus(s, r.program);
     const auto &draft = s.fresh ? s.program : s.preview;
+    auto *body = rows->parentWidget();
+    Reorder *order = nullptr;
+    if (enabled && s.layers.size() > 1)
+        order = new Reorder(body, layers.scroll, Qt::Vertical,
+                            [this, bank = r.preview](int from, int to) { reorder(bank, {}, from, to); });
     for (int row = 0; row < s.layers.size(); ++row) {
         const auto &l = s.layers.at(row);
         const auto id = l.id;
@@ -352,6 +378,11 @@ void Surface::draw() {
         name->setText(name->fontMetrics().elidedText(l.name, Qt::ElideRight, 86));
         name->setFixedWidth(88);
         name->setToolTip(l.name + (l.independent ? " · Independent" : " · Included in layouts"));
+        name->setObjectName("layerName" + QString::number(row));
+        if (order) {
+            name->setToolTip(name->toolTip() + " · Drag to reorder layers");
+            order->add(name);
+        }
         line->addWidget(name);
         auto *options = new QPushButton;
         options->setObjectName("layer" + QString::number(row));
@@ -363,6 +394,11 @@ void Surface::draw() {
         line->addWidget(options);
         connect(options, &QPushButton::clicked, this,
                 [=] { layerMenu(id, options->mapToGlobal(options->rect().bottomLeft())); });
+        Reorder *shots = nullptr;
+        if (enabled && l.choices.size() > 1)
+            shots =
+                new Reorder(body, layers.scroll, Qt::Horizontal,
+                            [this, id, bank = r.preview](int from, int to) { reorder(bank, id, from, to); });
         for (const auto &choice : l.choices) {
             QString key = choice.source.isEmpty() ? choice.id : choice.source;
             if (choice.source.isEmpty() && !cache.contains(key)) {
@@ -381,6 +417,10 @@ void Surface::draw() {
             auto *btn = new TallyButton<QToolButton>(choice.name, selected(preview), selected(program));
             btn->setObjectName(QString("shot%1_%2").arg(row).arg(choice.id));
 
+            if (shots) {
+                btn->setToolTip(btn->toolTip() + " · Drag to reorder shots");
+                shots->add(btn);
+            }
             btn->setAutoRaise(true);
             btn->setFixedSize(193, 62);
             auto *body = new QHBoxLayout(btn);

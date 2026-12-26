@@ -13,6 +13,8 @@ Review build. Rehearse with a separate scene collection before going on air.
 5. Click a shot to select its actual item in Preview. Drag the handles, Alt-drag (Option on Mac) to crop or use **Edit Transform**. The eye toggles visibility. Right-click a shot for its options. Prepare as many changes as needed.
 6. Use the native **Transition**, **Cut** or **Fade** buttons. Plate locks the destination and prepares the other bank from the new Program after the switch. Use **Preview Original Scene** and a native transition to return to your fallback. Closing a dock does not change Program.
 
+Drag a **layer name** up or down to change the stacking order in Preview. The top layer draws last. Use **Move Up** or **Move Down** from the layer menu for the same result. Drag a **shot** left or right within its layer to arrange the choices without selecting one. Release outside the dock to cancel. Layouts keep their shot references when either list moves.
+
 Green outlines mean Preview only. Red means Program, including a shot used on both sides. A tile shows its own staged framing on the whole canvas. A camera can be full-screen on Program and cropped in Preview. Hover to check both states. Inspect the OBS monitors before transitioning.
 
 ## Layouts and graphics

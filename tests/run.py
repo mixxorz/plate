@@ -120,6 +120,12 @@ def check(root, cmd, cwd, env, data):
         saved = json.loads((root / "basic/scenes/Rehearsal.json").read_text())
         stack = json.loads(saved["modules"]["plate"])
         assert len(stack["presets"]) == 4
+        assert [row["name"] for row in stack["layers"]] == [
+            "Brand", "Lower thirds", "Camera", "Slides", "Background"
+        ]
+        assert [c["name"] for c in stack["layers"][1]["choices"]][:2] == [
+            "Maya Chen", "Jonas Ellis"
+        ]
         included = {l["id"] for l in stack["layers"] if not l["independent"]}
         assert {l["name"] for l in stack["layers"] if l["independent"]} == {
             "Brand",
