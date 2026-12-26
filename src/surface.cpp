@@ -1,4 +1,5 @@
 #include "surface.hpp"
+#include <QApplication>
 #include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QDockWidget>
@@ -194,8 +195,11 @@ void Surface::updatePicture(const Thumbnail &tile) {
     QPixmap pix(size);
     pix.fill(Qt::transparent);
     QPainter p(&pix);
-    auto palette = tile.picture->palette();
+    // A shot may be drawn before Qt polishes its label. Use the same
+    // opaque host palette for first paint and all later video samples.
+    auto palette = QApplication::palette();
     auto base = palette.color(QPalette::Base);
+    base.setAlpha(255);
     auto alt = palette.color(QPalette::Text);
     alt.setAlpha(16);
     p.fillRect(pix.rect(), base);
