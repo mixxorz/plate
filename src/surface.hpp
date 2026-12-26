@@ -20,14 +20,21 @@ class Surface : public QObject {
     std::unique_ptr<Monitor> monitor;
     QByteArray unavailable;
     QTimer timer;
-    QMap<QString, QImage> cache;
+    Frames cache;
+    struct Thumbnail {
+        QString key;
+        Cue cue;
+        QLabel *picture;
+    };
+    QList<Thumbnail> thumbnails;
+    QSize videoSize;
     QPointer<QWidget> editor;
     QString message;
     bool configured = false;
     Panel panel(const char *, const char *, QString);
     void poll();
     void draw();
-    void thumbnails();
+    void updatePicture(const Thumbnail &);
     void stage(const std::function<void(Stack &)> &);
     void editLayer(QString, const std::function<void(Layer &, Cue &)> &);
     void ask(QString, QString, std::function<void(QString)>);

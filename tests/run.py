@@ -1,4 +1,4 @@
-"""Launch actual OBS twice using an isolated scene collection and a test-only module."""
+"""Launch real OBS with isolated collections and a test-only module."""
 
 import json
 import os
@@ -23,11 +23,14 @@ def prepare(root):
         "SceneCollectionFile=Rehearsal\nConfigOnNewProfile=false\n"
     )
     # Exercise native scene sharing, swap and private copy options in isolation.
-    config += "[BasicWindow]\n" + {
-        "references": "SceneDuplicationMode=true\n",
-        "copy": "SceneDuplicationMode=true\nEditPropertiesMode=true\n",
-        "direct": "SceneDuplicationMode=false\nSwapScenesMode=false\n",
-    }[os.environ.get("PLATE_SCENES", "references")]
+    config += (
+        "[BasicWindow]\n"
+        + {
+            "references": "SceneDuplicationMode=true\n",
+            "copy": "SceneDuplicationMode=true\nEditPropertiesMode=true\n",
+            "direct": "SceneDuplicationMode=false\nSwapScenesMode=false\n",
+        }[os.environ.get("PLATE_SCENES", "references")]
+    )
     put("global.ini", config)
     put("user.ini", config)
     # Use a smaller 16:9 canvas on the hosted Mac to limit rendering delays.
@@ -74,42 +77,46 @@ def prepare(root):
     )
 
 
+def run_obs(root, cmd, cwd, env, data, label):
+    log = data / f"obs-{label}.log"
+    old = set((root / "logs").glob("*.txt"))
+    with log.open("wb") as f:
+        child = subprocess.run(
+            [
+                *cmd,
+                "--multi",
+                "--disable-updater",
+                "--disable-shutdown-check",
+            ],
+            cwd=cwd,
+            env=env,
+            stdout=f,
+            stderr=subprocess.STDOUT,
+            timeout=300 if sys.platform == "darwin" else 180,
+        )
+    text = log.read_text(errors="replace")
+    for file in set((root / "logs").glob("*.txt")) - old:
+        text += file.read_text(errors="replace")
+    if (
+        child.returncode
+        or "[rehearsal] PASS" not in text
+        or "[rehearsal] FAIL" in text
+        or "Not all sources were cleared" in text
+    ):
+        print(text[-7000:], flush=True)
+        raise RuntimeError(f"OBS failed ({child.returncode})")
+    print(
+        next(line for line in text.splitlines() if "[rehearsal] PASS" in line),
+        flush=True,
+    )
+
+
 def check(root, cmd, cwd, env, data):
     env["PLATE_REHEARSAL"] = str(data)
     for launch in range(2):
         if launch:
             env["PLATE_RESTART"] = "1"
-        log = data / f"obs-{launch}.log"
-        old = set((root / "logs").glob("*.txt"))
-        with log.open("wb") as f:
-            child = subprocess.run(
-                [
-                    *cmd,
-                    "--multi",
-                    "--disable-updater",
-                    "--disable-shutdown-check",
-                ],
-                cwd=cwd,
-                env=env,
-                stdout=f,
-                stderr=subprocess.STDOUT,
-                timeout=300 if sys.platform == "darwin" else 180,
-            )
-        text = log.read_text(errors="replace")
-        for file in set((root / "logs").glob("*.txt")) - old:
-            text += file.read_text(errors="replace")
-        if (
-            child.returncode
-            or "[rehearsal] PASS" not in text
-            or "[rehearsal] FAIL" in text
-            or "Not all sources were cleared" in text
-        ):
-            print(text[-7000:], flush=True)
-            raise RuntimeError(f"OBS failed ({child.returncode})")
-        print(
-            next(line for line in text.splitlines() if "[rehearsal] PASS" in line),
-            flush=True,
-        )
+        run_obs(root, cmd, cwd, env, data, launch)
         saved = json.loads((root / "basic/scenes/Rehearsal.json").read_text())
         stack = json.loads(saved["modules"]["plate"])
         assert len(stack["presets"]) == 4
@@ -125,23 +132,44 @@ def check(root, cmd, cwd, env, data):
 
 if __name__ == "__main__":
     assert sys.platform.startswith("linux")
+
+    def isolated(home):
+        root = home / ".config/obs-studio"
+        prepare(root)
+        for name in ("plate", "plate-test"):
+            dest = root / "plugins" / name / "bin/64bit"
+            dest.mkdir(parents=True)
+            shutil.copy2(Path("build") / (name + ".so"), dest)
+        return root, dict(
+            os.environ,
+            HOME=str(home),
+            XDG_CONFIG_HOME=str(home / ".config"),
+            XDG_CACHE_HOME=str(home / ".cache"),
+            XDG_DATA_HOME=str(home / ".local/share"),
+            LIBGL_ALWAYS_SOFTWARE="1",
+        )
+
     home = Path(tempfile.mkdtemp(prefix="plate-"))
     print(home, flush=True)
-    root = home / ".config/obs-studio"
-    prepare(root)
-    for name in ("plate", "plate-test"):
-        dest = root / "plugins" / name / "bin/64bit"
-        dest.mkdir(parents=True)
-        shutil.copy2(Path("build") / (name + ".so"), dest)
+    obs = Path(shutil.which("obs")).resolve()
+    root, env = isolated(home)
     if len(sys.argv) > 1:
         shutil.copy2(sys.argv[1], home / "camera.png")
-    obs = Path(shutil.which("obs")).resolve()
-    env = dict(
-        os.environ,
-        HOME=str(home),
-        XDG_CONFIG_HOME=str(home / ".config"),
-        XDG_CACHE_HOME=str(home / ".cache"),
-        XDG_DATA_HOME=str(home / ".local/share"),
-        LIBGL_ALWAYS_SOFTWARE="1",
-    )
     check(root, [obs], obs.parent.parent, env, home)
+
+    scene = Path("basic/scenes/Rehearsal.json")
+    graphics = Path("plugin_config/plate/graphics")
+    for mode in ("prepare", "missing", "restored"):
+        target, env = isolated(home / mode)
+        if mode == "prepare":
+            original = target
+        else:
+            shutil.copy2(original / scene, target / scene)
+            for ini in ("user.ini", "global.ini"):
+                with (target / ini).open("a") as f:
+                    f.write("PreviewProgramMode=true\n")
+            assert len(list((original / graphics).glob("*.png"))) == 2
+            if mode == "restored":
+                shutil.copytree(original / graphics, target / graphics)
+        env.update(PLATE_REHEARSAL=str(home), PLATE_PORTABLE=mode)
+        run_obs(target, [obs], obs.parent.parent, env, home, mode)

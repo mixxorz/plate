@@ -1,20 +1,21 @@
 #include "monitor.hpp"
+#include <QSet>
 #include <util/platform.h>
 namespace plate {
 namespace {
 constexpr int tileW = 144, tileH = 81, count = 8;
 constexpr int atlasW = tileW * count, atlasH = tileH;
-void cell(obs_source_t *src, int x, int y, int w, int h) {
+QSize cell(obs_source_t *src, int x, int y, int w, int h) {
     if (!src || obs_source_removed(src))
-        return;
+        return {};
     const int sw = obs_source_get_width(src), sh = obs_source_get_height(src);
     if (sw <= 0 || sh <= 0)
-        return;
-    const double scale = qMin(double(w) / sw, double(h) / sh);
-    const int cw = qMax(1, qRound(sw * scale)), ch = qMax(1, qRound(sh * scale));
-    gs_set_viewport(x + (w - cw) / 2, y + (h - ch) / 2, cw, ch);
+        return {};
+    // Sample the whole input. The UI fits or crops it using its original dimensions.
+    gs_set_viewport(x, y, w, h);
     gs_ortho(0, float(sw), 0, float(sh), -100, 100);
     obs_source_video_render(src);
+    return {sw, sh};
 }
 } // namespace
 Monitor::Monitor() { obs_add_main_render_callback(draw, this); }
@@ -29,13 +30,16 @@ Monitor::~Monitor() {
 }
 void Monitor::update(const Mixer &m) {
     Feed next;
+    QSet<QString> seen;
     for (const auto &l : m.state.layers)
         for (const auto &c : l.choices) {
-            if (c.source.isEmpty())
+            if (c.source.isEmpty() || seen.contains(c.source))
                 continue;
             auto source = m.choices().value(c.id);
-            if (source)
-                next.tiles.append(Tile{c.id, source});
+            if (source) {
+                seen.insert(c.source);
+                next.tiles.append(Tile{c.source, source});
+            }
         }
     std::lock_guard guard(mutex);
     feed = next;
@@ -52,13 +56,13 @@ void Monitor::read() {
     uint32_t stride;
     if (!gs_stagesurface_map(stage, &pixels, &stride))
         return;
-    QImage atlas(pixels, atlasW, atlasH, stride, QImage::Format_RGBA8888);
-    QMap<QString, QImage> tiles;
+    QImage atlas(pixels, atlasW, atlasH, stride, QImage::Format_RGBA8888_Premultiplied);
+    Frames tiles;
     for (int i = 0; i < keys.size(); ++i)
-        tiles[keys[i]] = atlas.copy(i * tileW, 0, tileW, tileH);
+        tiles[keys[i]] = {atlas.copy(i * tileW, 0, tileW, tileH), dimensions[i]};
     gs_stagesurface_unmap(stage);
     std::lock_guard guard(mutex);
-    pending.thumbnails.insert(tiles);
+    pending.insert(tiles);
 }
 void Monitor::render() {
     if (staged) {
@@ -86,16 +90,17 @@ void Monitor::render() {
     if (!gs_texrender_begin(target, atlasW, atlasH))
         return;
     vec4 bg;
-    vec4_set(&bg, 0, 0, 0, 1);
+    vec4_set(&bg, 0, 0, 0, 0);
     gs_clear(GS_CLEAR_COLOR, &bg, 0, 0);
     gs_blend_state_push();
     gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
     keys.clear();
+    dimensions.clear();
     for (int i = 0; i < count && i < f.tiles.size(); ++i) {
         offset %= int(f.tiles.size());
         auto &t = f.tiles.at(offset++);
         keys.append(t.key);
-        cell(t.source, i * tileW, 0, tileW, tileH);
+        dimensions.append(cell(t.source, i * tileW, 0, tileW, tileH));
     }
     gs_blend_state_pop();
     gs_texrender_end(target);

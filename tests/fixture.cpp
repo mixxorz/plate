@@ -10,6 +10,7 @@
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QInputDialog>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMainWindow>
 #include <QMenu>
@@ -228,10 +229,10 @@ void showDocks() {
         obs->tabifyDockWidget(scenes, sources);
         obs->tabifyDockWidget(scenes, transitions);
         scenes->raise();
-        obs->splitDockWidget(mixer, layers, Qt::Horizontal);
-        obs->splitDockWidget(layers, layouts, Qt::Horizontal);
-        obs->resizeDocks({scenes, mixer, layers, layouts}, {185, 210, 550, 200}, Qt::Horizontal);
-        obs->resizeDocks({layers}, {344}, Qt::Vertical);
+        obs->splitDockWidget(mixer, layouts, Qt::Horizontal);
+        obs->splitDockWidget(layouts, layers, Qt::Horizontal);
+        obs->resizeDocks({scenes, mixer, layers, layouts}, {175, 200, 585, 175}, Qt::Horizontal);
+        obs->resizeDocks({layers}, {395}, Qt::Vertical);
     }
 }
 void screenshot(QString name) {
@@ -353,7 +354,31 @@ int delta(QImage a, QImage b, QRect r = QRect(0, 0, 320, 180)) {
         }
     return total / r.width() / r.height();
 }
-QImage a, b;
+QImage a, b, cameraTile, slideTile;
+QImage canvasTile(int row, QString name) {
+    auto *label = tile(row, name)->findChild<QLabel *>("canvas");
+    require(label && !label->pixmap().isNull(), "shot canvas " + name);
+    auto frame = label->pixmap().toImage();
+    require(frame.width() * 9 == frame.height() * 16, "full canvas aspect");
+    return frame.scaled(320, 180, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+}
+void checkTiles() {
+    cameraTile = canvasTile(3, "Main camera");
+    slideTile = canvasTile(2, "Presentation");
+    auto title = canvasTile(1, "Maya Chen");
+    auto logo = canvasTile(0, "Field");
+    // Transparent space shares the same checkerboard at the same canvas coordinates.
+    require(delta(cameraTile, title, {0, 0, 230, 130}) == 0 &&
+                delta(cameraTile, title, {18, 144, 67, 16}) > 18,
+            "lower third occupies only the bottom of the canvas");
+    require(delta(cameraTile, logo, {278, 9, 29, 11}) > 16 && delta(cameraTile, logo, {252, 27, 65, 15}) == 0,
+            "logo in upper right");
+    require(delta(cameraTile, slideTile, {20, 4, 180, 13}) == 0 &&
+                delta(cameraTile, slideTile, {10, 40, 100, 70}) > 150,
+            "slides fitted on left with margin");
+    require(delta(cameraTile, title, {244, 57, 70, 64}) > 40, "camera on right");
+}
+
 int before;
 void finish() {
     OBSSourceAutoRelease audio = obs_get_source_by_name("House audio");
@@ -378,6 +403,8 @@ void feed(const char *name) {
 void verifyC() {
     auto c = sample("split");
     require(delta(b, c) > 35, "C must actually air on fresh Cut");
+    require(delta(cameraTile, c, {245, 55, 70, 70}) < 70 && delta(slideTile, c, {5, 28, 228, 105}) < 45,
+            "staged camera crop and slide framing match delivered C pixels");
     int accent = 0;
     for (int x = 14; x <= 19; ++x)
         for (int y = 144; y <= 161; ++y) {
@@ -486,6 +513,7 @@ void live() {
     click("layout3");
     QTimer::singleShot(1200, [] {
         require(delta(a, sample("split-preview")) < 3, "split stays off air");
+        checkTiles();
         screenshot("Plate-Compact");
 #ifdef __linux__
         window->resize(1840, 1000);
@@ -496,7 +524,7 @@ void live() {
         auto *transitions = obs->findChild<QDockWidget *>("transitionsDock");
         if (scenes && sources && mixer && transitions) {
             obs->splitDockWidget(scenes, sources, Qt::Horizontal);
-            obs->splitDockWidget(layouts, transitions, Qt::Horizontal);
+            obs->splitDockWidget(layers, transitions, Qt::Horizontal);
             obs->resizeDocks({scenes, sources, mixer, layers, layouts, transitions},
                              {175, 190, 230, 550, 170, 205}, Qt::Horizontal);
         }
@@ -510,6 +538,8 @@ void live() {
             QApplication::activePopupWidget()->close();
 #endif
             frame(3, "full");
+            require(delta(canvasTile(3, "Main camera"), a, {12, 16, 240, 116}) < 52,
+                    "full transform immediately updates the camera tile");
             title("Ari Vega", "Product strategist", 1);
             image("Midnight");
             QTimer::singleShot(650, fade);
@@ -524,11 +554,11 @@ void arrange() {
     enter("source", "Main camera");
     enter("addLayer", "Slides");
     enter("source", "Presentation");
-    tile(0, "Off")->click();
+    click("visibility0");
     enter("saveLayout", "Camera");
     tile(0, "Presentation")->click();
     enter("saveLayout", "Camera + slides");
-    tile(1, "Off")->click();
+    click("visibility1");
     enter("saveLayout", "Slides");
     tile(1, "Main camera")->click();
     frame(1, "right");
@@ -563,9 +593,68 @@ void switchCollections() {
         });
     });
 }
+#ifdef __linux__
+// The three launches have independent OBS homes. The collection is copied
+// verbatim, first alone and then alongside its two immutable PNG files.
+void portable(QString mode) {
+    showDocks();
+    obs_frontend_set_preview_program_mode(true);
+    auto capture = [mode] {
+        auto *status = layers->findChild<QLabel *>("plateStatus");
+        bool missing = mode == "missing";
+        require(status && status->text().contains("Missing graphics") == missing, "cold load graphic status");
+        if (missing)
+            require(status->isVisible() && status->text().contains("Maya Chen") &&
+                        status->text().contains("slides"),
+                    "visible missing title and still warning");
+        auto program = sample(mode + "-program");
+        auto preview = window->screen()->grabWindow(0, 20, 100, 540, 286).toImage().scaled(320, 180);
+        preview.save(dir + "/" + mode + "-preview.png");
+        if (mode == "prepare") {
+            require(program.pixelColor(10, 10).green() > 180 && delta(program, preview) > 45,
+                    "distinct original shots");
+        } else if (missing) {
+            require(program.pixelColor(10, 10).green() < 10, "missing content absent from actual output");
+            screenshot("Missing-Graphics");
+        } else {
+            require(delta(program, QImage(dir + "/prepare-program.png")) < 3 &&
+                        delta(preview, QImage(dir + "/prepare-preview.png")) < 3,
+                    "restored Program and native Preview pixels");
+        }
+        obs_remove_raw_video_callback(video, nullptr);
+        blog(LOG_INFO, "[rehearsal] PASS portable %s", mode.toUtf8().constData());
+        window->close();
+    };
+    if (mode != "prepare") {
+        QTimer::singleShot(1500, capture);
+        return;
+    }
+    artwork();
+    QTimer::singleShot(800, [capture] {
+        click("setup");
+        enter("addLayer", "Still");
+        image("slides");
+        enter("addLayer", "Title");
+        title("Maya Chen", "Creative director");
+        QTimer::singleShot(800, [capture] {
+            take();
+            QTimer::singleShot(1100, [capture] {
+                frame(1, "right");
+                QTimer::singleShot(1000, capture);
+            });
+        });
+    });
+}
+#endif
 void start() {
     video_scale_info vi{VIDEO_FORMAT_RGBA, 320, 180, VIDEO_RANGE_FULL, VIDEO_CS_709};
     obs_add_raw_video_callback(&vi, video, nullptr);
+#ifdef __linux__
+    if (qEnvironmentVariableIsSet("PLATE_PORTABLE")) {
+        portable(qEnvironmentVariable("PLATE_PORTABLE"));
+        return;
+    }
+#endif
     audio_convert_info ai{48000, AUDIO_FORMAT_FLOAT_PLANAR, SPEAKERS_STEREO};
     obs_add_raw_audio_callback(0, &ai, testAudio, nullptr);
     if (qEnvironmentVariableIsSet("PLATE_RESTART")) {

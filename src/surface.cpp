@@ -1,6 +1,7 @@
 #include "surface.hpp"
 #include <QCheckBox>
 #include <QDialogButtonBox>
+#include <QDockWidget>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFormLayout>
@@ -16,69 +17,41 @@
 namespace plate {
 namespace {
 const QColor green(71, 192, 115), red(235, 80, 80);
-QLabel *legend(QString name, QColor color) {
-    auto *l = new QLabel;
-    l->setText("<span style='color:" + color.name() + "'>●</span> " + name);
-    return l;
-}
-void tally(QAbstractButton *button, bool preview, bool program) {
-    auto label = button->text();
-    if (preview)
-        label += " · Preview";
-    if (program)
-        label += " · Program";
-    button->setAccessibleName(label);
-    button->setToolTip(label);
-    button->setProperty("preview", preview);
-    button->setProperty("program", program);
-}
-void indicators(QAbstractButton *btn, bool preview, bool program) {
-    QPixmap marks(22, 16);
-    marks.fill(Qt::transparent);
-    QPainter paint(&marks);
-    paint.setPen(Qt::NoPen);
-    paint.setRenderHint(QPainter::Antialiasing);
-    if (preview) {
-        paint.setBrush(green);
-        paint.drawEllipse(0, 4, 9, 9);
-    }
-    if (program) {
-        paint.setBrush(red);
-        paint.drawEllipse(12, 4, 9, 9);
-    }
-    paint.end();
-    btn->setIcon(QIcon(marks));
-    btn->setIconSize(marks.size());
-}
-void icon(QAbstractButton *button, const QImage &image) {
-    auto size = button->iconSize();
-    QPixmap pix(size);
-    pix.fill(Qt::transparent);
-    QPainter p(&pix);
-    QRect frame = pix.rect().adjusted(2, 2, -2, -2);
-    if (!image.isNull()) {
-        auto scaled = image.size().scaled(frame.size(), Qt::KeepAspectRatio);
-        QRect dest(QPoint(), scaled);
-        dest.moveCenter(frame.center());
-        p.drawImage(dest, image);
-    }
-    bool preview = button->property("preview").toBool(), program = button->property("program").toBool();
+// Labels use the host font and palette. The same tally is used for shots and layouts.
+void caption(QAbstractButton *button, QBoxLayout *row, const QString &text, bool preview, bool program,
+             int labelWidth = 164) {
+    QString description = text;
+    auto *labels = new QVBoxLayout;
+    labels->setSpacing(1);
+    labels->setAlignment(Qt::AlignVCenter);
+    auto *name = new QLabel;
+    name->setTextFormat(Qt::PlainText);
+    name->setText(name->fontMetrics().elidedText(text, Qt::ElideRight, labelWidth));
+    labels->addWidget(name);
     if (preview || program) {
-        p.setPen(QPen(program ? red : green, 2));
-        p.drawRect(pix.rect().adjusted(1, 1, 0, 0));
-        if (preview && program) {
-            p.setClipRect(0, 0, size.width() / 2, size.height());
-            p.setPen(QPen(green, 2));
-            p.drawRect(pix.rect().adjusted(1, 1, 0, 0));
+        auto *tally = new QLabel;
+        QStringList marks;
+        if (preview) {
+            marks << "<span style='color:" + green.name() + "'>●</span> PVW";
+            description += " · Preview";
         }
+        if (program) {
+            marks << "<span style='color:" + red.name() + "'>●</span> PGM";
+            description += " · Program";
+        }
+        tally->setText(marks.join("&nbsp; "));
+        labels->addWidget(tally);
     }
-    p.end();
-    button->setIcon(QIcon(pix));
+    button->setAccessibleName(description);
+    button->setToolTip(description);
+    row->addLayout(labels, 1);
+    for (auto *label : button->findChildren<QLabel *>())
+        label->setAttribute(Qt::WA_TransparentForMouseEvents);
 }
 QVBoxLayout *content(QScrollArea *scroll) {
     auto *body = new QWidget;
     auto *v = new QVBoxLayout(body);
-    v->setSpacing(2);
+    v->setSpacing(3);
     v->setContentsMargins(2, 2, 2, 2);
     v->setAlignment(Qt::AlignTop);
     int y = scroll->verticalScrollBar()->value(), x = scroll->horizontalScrollBar()->value();
@@ -116,18 +89,20 @@ Surface::Panel Surface::panel(const char *id, const char *name, QString add) {
     bar->addWidget(p.add);
     bar->addStretch();
     if (add == "Add Layer") {
-        bar->addWidget(legend("Preview", green));
-        bar->addWidget(legend("Program", red));
+        auto *legend =
+            new QLabel("<span style='color:" + green.name() +
+                       "'>●</span> Preview &nbsp; <span style='color:" + red.name() + "'>●</span> Program");
+        bar->addWidget(legend);
     }
     v->addLayout(bar);
-    p.root->resize(add == "Add Layer" ? 460 : 230, 340);
+    p.root->resize(add == "Add Layer" ? 580 : 220, 400);
     if (!obs_frontend_add_dock_by_id(id, name, p.root))
         delete p.root;
     return p;
 }
 Surface::Surface() {
-    layers = panel("plate-layers", "Plate Layers", "Add Layer");
     layouts = panel("plate-layouts", "Plate Layouts", "Save Layout");
+    layers = panel("plate-layers", "Plate Layers", "Add Layer");
     if (!layers.root || !layouts.root)
         return;
     layers.add->setObjectName("addLayer");
@@ -149,6 +124,7 @@ void Surface::clear() {
     mix.reset();
     message.clear();
     cache.clear();
+    thumbnails.clear();
     unavailable.clear();
     configured = false;
 }
@@ -158,8 +134,10 @@ void Surface::load(const QByteArray &data) {
     if (!data.isEmpty()) {
         if (!mix->state.load(data))
             unavailable = data;
-        else
+        else {
             mix->initialize();
+            message = mix->error;
+        }
     }
     draw();
 }
@@ -177,7 +155,7 @@ void Surface::poll() {
         monitor.reset();
         return;
     }
-    if (mix->sync() || configured != mix->ready())
+    if (mix->sync() || configured != mix->ready() || canvas() != videoSize)
         draw();
     if (layers.root->isVisible()) {
         if (!monitor) {
@@ -185,19 +163,48 @@ void Surface::poll() {
             monitor->update(*mix);
         }
         auto frames = monitor->poll();
-        if (!frames.thumbnails.isEmpty()) {
-            cache.insert(frames.thumbnails);
-            thumbnails();
+        for (auto it = frames.cbegin(); it != frames.cend(); ++it) {
+            auto &old = cache[it.key()];
+            if (old.sourceSize == it->sourceSize && old.pixels == it->pixels)
+                continue;
+            old = it.value();
+            for (auto &tile : thumbnails)
+                if (tile.key == it.key())
+                    updatePicture(tile);
         }
     } else
         monitor.reset();
 }
-void Surface::thumbnails() {
-    for (auto *btn : layers.scroll->widget()->findChildren<QToolButton *>()) {
-        auto key = btn->property("choice").toString();
-        if (!key.isEmpty())
-            icon(btn, cache.value(key));
+void Surface::updatePicture(const Thumbnail &tile) {
+    // Match the centered inner/outer OBS bounds on the full canvas. An off
+    // choice still shows where it will land if selected in the next draft.
+    auto size = videoSize.scaled(tile.picture->size(), Qt::KeepAspectRatio);
+    if (size.isEmpty())
+        return;
+    QPixmap pix(size);
+    QPainter p(&pix);
+    auto palette = tile.picture->palette();
+    auto base = palette.color(QPalette::Base);
+    auto alt = palette.color(QPalette::Text);
+    alt.setAlpha(16);
+    p.fillRect(pix.rect(), base);
+    for (int y = 0; y < size.height(); y += 6)
+        for (int x = (y / 6 % 2) * 6; x < size.width(); x += 12)
+            p.fillRect(x, y, 6, 6, alt);
+    auto sample = cache.value(tile.key);
+    if (!sample.sourceSize.isEmpty()) {
+        auto b = tile.cue.box;
+        QRectF bounds(b.x() * size.width() / 100, b.y() * size.height() / 100, b.width() * size.width() / 100,
+                      b.height() * size.height() / 100);
+        auto mode = tile.cue.fill ? Qt::KeepAspectRatioByExpanding : Qt::KeepAspectRatio;
+        QRectF target(QPointF(), QSizeF(sample.sourceSize).scaled(bounds.size(), mode));
+        target.moveCenter(bounds.center());
+        p.setClipRect(bounds);
+        p.setRenderHint(QPainter::SmoothPixmapTransform);
+        p.drawImage(target, sample.pixels);
     }
+    p.end();
+    tile.picture->setPixmap(pix);
 }
 void Surface::stage(const std::function<void(Stack &)> &edit) {
     if (!mix || !unavailable.isEmpty())
@@ -216,6 +223,8 @@ void Surface::draw() {
     if (!layers.root || !layouts.root || !mix)
         return;
     configured = mix->ready();
+    videoSize = canvas();
+    thumbnails.clear();
     auto *rows = content(layers.scroll), *list = content(layouts.scroll);
     const auto &s = mix->state;
     auto r = mix->route;
@@ -223,8 +232,13 @@ void Surface::draw() {
     layers.add->setEnabled(enabled);
     layouts.add->setEnabled(enabled && !s.layers.isEmpty());
     QString info = message;
+    layers.status->setObjectName("plateStatus");
+    layers.status->setTextFormat(Qt::PlainText);
+    layouts.status->setTextFormat(Qt::PlainText);
     if (!unavailable.isEmpty())
         info = "Unsupported Plate data. Saved configuration preserved.";
+    else if (!mix->warning.isEmpty())
+        info = mix->warning;
     else if (!r.studio)
         info = "Enable Studio Mode to edit Preview.";
     else if (r.busy)
@@ -232,13 +246,24 @@ void Surface::draw() {
     else if (!configured)
         info = "Create two video-only scenes for staging. Keep audio routed independently in OBS.";
     else if (s.layers.isEmpty())
-        info = "Add a layer, then click its name to add a source.";
+        info = "Add a layer, then use its ⋮ menu to add a source.";
     layers.status->setText(info);
     layers.status->setVisible(!info.isEmpty());
-    layouts.status->setText(!configured ? "Set up Plate Layers first."
-                            : !r.studio ? "Enable Studio Mode."
-                                        : "");
+    layouts.status->setText(!mix->warning.isEmpty() ? mix->warning
+                            : !configured           ? "Set up Plate Layers first."
+                            : !r.studio             ? "Enable Studio Mode."
+                                                    : "");
     layouts.status->setVisible(!layouts.status->text().isEmpty());
+    if ((!configured || s.presets.isEmpty()) && unavailable.isEmpty()) {
+        auto *open = new QPushButton("Show Plate Layers");
+        list->addWidget(open);
+        connect(open, &QPushButton::clicked, this, [this] {
+            if (auto *dock = qobject_cast<QDockWidget *>(layers.root->parentWidget())) {
+                dock->show();
+                dock->raise();
+            }
+        });
+    }
     if (!configured && unavailable.isEmpty()) {
         auto *create = new QPushButton("Create Plate Scenes");
         create->setObjectName("setup");
@@ -253,63 +278,89 @@ void Surface::draw() {
         });
     }
     auto *preview = bus(s, r.preview), *program = bus(s, r.program);
+    const auto &draft = s.fresh ? s.program : s.preview;
     for (int row = 0; row < s.layers.size(); ++row) {
-        auto &l = s.layers.at(row);
-        auto id = l.id;
+        const auto &l = s.layers.at(row);
+        const auto id = l.id;
+        const auto cue = draft.value(id);
         auto *line = new QHBoxLayout;
-        line->setSpacing(3);
+        line->setSpacing(4);
         rows->addLayout(line);
-        auto *name = new QPushButton;
-        name->setText(name->fontMetrics().elidedText(l.name, Qt::ElideRight, 96));
-        name->setToolTip(l.name + " · Layer options" + (l.independent ? " · Held across layouts" : ""));
-        name->setFixedWidth(116);
-        name->setObjectName("layer" + QString::number(row));
+        auto *eye = new QCheckBox;
+        eye->setProperty("visibilityCheckBox", true); // OBS 30
+        eye->setProperty("class", "checkbox-icon indicator-visibility");
+        eye->setObjectName("visibility" + QString::number(row));
+        eye->setAccessibleName("Show " + l.name + " in Preview");
+        eye->setToolTip(eye->accessibleName());
+        eye->setChecked(cue.visible);
+        eye->setEnabled(!l.choices.isEmpty());
+        line->addWidget(eye);
+        connect(eye, &QCheckBox::clicked, this, [=](bool show) {
+            editLayer(id, [&](Layer &layer, Cue &next) {
+                if (next.choice.isEmpty() && !layer.choices.isEmpty())
+                    next.choice = layer.choices.first().id;
+                next.visible = show;
+            });
+        });
+        auto *name = new QLabel;
+        name->setTextFormat(Qt::PlainText);
+        name->setText(name->fontMetrics().elidedText(l.name, Qt::ElideRight, 86));
+        name->setFixedWidth(88);
+        name->setToolTip(l.name + (l.independent ? " · Held across layouts" : ""));
         line->addWidget(name);
-        connect(name, &QPushButton::clicked, this,
-                [=] { layerMenu(id, name->mapToGlobal(name->rect().bottomLeft())); });
-        auto selected = [&](const Layout *m, QString key) {
-            if (!m)
-                return false;
-            auto c = m->value(id);
-            return key.isEmpty() ? !c.visible : c.visible && c.choice == key;
-        };
-        auto add = [&](QString key, QString label) {
-            auto *btn = new QToolButton;
-            btn->setObjectName(QString("shot%1_%2").arg(row).arg(key));
-            btn->setText(label);
-            btn->setProperty("choice", key);
-            tally(btn, selected(preview, key), selected(program, key));
-            if (key.isEmpty()) {
-                btn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-                btn->setFixedWidth(64);
-                indicators(btn, selected(preview, key), selected(program, key));
-            } else {
-                btn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-                btn->setIconSize({62, 36});
-                btn->setText(btn->fontMetrics().elidedText(" " + label, Qt::ElideRight, 104));
+        auto *options = new QPushButton;
+        options->setObjectName("layer" + QString::number(row));
+        options->setProperty("themeID", "menuIconSmall"); // OBS 30
+        options->setProperty("class", "icon-dots-vert");
+        options->setFixedWidth(28);
+        options->setAccessibleName(l.name + " options");
+        options->setToolTip(options->accessibleName());
+        line->addWidget(options);
+        connect(options, &QPushButton::clicked, this,
+                [=] { layerMenu(id, options->mapToGlobal(options->rect().bottomLeft())); });
+        for (const auto &choice : l.choices) {
+            QString key = choice.source.isEmpty() ? choice.id : choice.source;
+            if (choice.source.isEmpty() && !cache.contains(key)) {
+                auto image = graphicTile(choice);
+                cache[key] = {image, image.size()};
             }
+            auto selected = [&](const Layout *m) {
+                if (!m)
+                    return false;
+                auto c = m->value(id);
+                return c.visible && c.choice == choice.id;
+            };
+            auto *btn = new QToolButton;
+            btn->setObjectName(QString("shot%1_%2").arg(row).arg(choice.id));
+            auto font = btn->fontMetrics();
+            int labelWidth = qMax(95, font.horizontalAdvance("● PVW  ● PGM"));
+            btn->setAutoRaise(true);
+            btn->setFixedSize(112 + labelWidth, qMax(60, 2 * font.height() + 10));
+            auto *body = new QHBoxLayout(btn);
+            body->setContentsMargins(4, 3, 3, 3);
+            body->setSpacing(6);
+            auto *picture = new QLabel;
+            picture->setObjectName("canvas");
+            picture->setFixedSize(96, 54);
+            picture->setAlignment(Qt::AlignCenter);
+            body->addWidget(picture);
+            caption(btn, body, choice.name, selected(preview), selected(program), labelWidth);
+            thumbnails.append({key, cue, picture});
+            updatePicture(thumbnails.last());
             line->addWidget(btn);
-            connect(btn, &QToolButton::clicked, this, [=] {
-                editLayer(id, [=](Layer &, Cue &cue) {
-                    cue.visible = !key.isEmpty();
-                    if (cue.visible)
-                        cue.choice = key;
+            connect(btn, &QToolButton::clicked, this, [this, id, choiceId = choice.id] {
+                editLayer(id, [&](Layer &, Cue &c) {
+                    c.choice = choiceId;
+                    c.visible = true;
                 });
             });
             btn->setContextMenuPolicy(Qt::CustomContextMenu);
             connect(btn, &QWidget::customContextMenuRequested, this,
                     [=](QPoint pt) { layerMenu(id, btn->mapToGlobal(pt)); });
-        };
-        add({}, "Off");
-        for (auto &choice : l.choices) {
-            if (choice.source.isEmpty() && !cache.contains(choice.id))
-                cache[choice.id] = graphicTile(choice);
-            add(choice.id, choice.name);
         }
         line->addStretch();
     }
     layers.scroll->widget()->setEnabled(enabled || !configured);
-    thumbnails();
     if (monitor)
         monitor->update(*mix);
     for (int i = 0; i < s.presets.size(); ++i) {
@@ -323,11 +374,13 @@ void Surface::draw() {
                     return false;
             return true;
         };
-        auto *btn = new QPushButton(preset.name);
+        auto *btn = new QPushButton;
+        btn->setMinimumHeight(53);
+        auto *body = new QHBoxLayout(btn);
+        body->setContentsMargins(12, 3, 5, 3);
         btn->setObjectName("layout" + QString::number(i));
         btn->setEnabled(enabled);
-        tally(btn, matches(preview), matches(program));
-        indicators(btn, matches(preview), matches(program));
+        caption(btn, body, preset.name, matches(preview), matches(program));
         list->addWidget(btn);
         connect(btn, &QPushButton::clicked, this,
                 [this, m = preset.layout] { stage([&](Stack &s) { s.recall(m); }); });

@@ -78,21 +78,12 @@ bool storeGraphic(const Choice &c, const QImage &image) {
     QSaveFile f(file(c));
     return f.open(QIODevice::WriteOnly) && image.save(&f, "PNG") && f.commit();
 }
-// Crop only the thumbnail, keeping the transparent canvas intact on both buses.
+// Keep transparent margins. They determine the position of titles and logos.
 QImage graphicTile(const Choice &c) {
     QImage image(file(c));
     if (image.isNull())
         return {};
-    auto small = image.scaled(640, 360, Qt::KeepAspectRatio, Qt::SmoothTransformation)
-                     .convertToFormat(QImage::Format_ARGB32);
-    QRect content;
-    for (int y = 0; y < small.height(); ++y) {
-        auto *row = reinterpret_cast<const QRgb *>(small.constScanLine(y));
-        for (int x = 0; x < small.width(); ++x)
-            if (qAlpha(row[x]) > 20)
-                content |= QRect(x, y, 1, 1);
-    }
-    return small.copy(content).scaled(216, 116, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    return image.scaled(320, 320, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 }
 QImage nameplate(const Choice &c) {
     QImage image(1920, 1080, QImage::Format_ARGB32_Premultiplied);
@@ -179,6 +170,8 @@ void Mixer::initialize() {
     resolveInputs();
     compose(state.live, state.program, state.programOrder);
     compose(1 - state.live, state.preview, state.order());
+    if (!warning.isEmpty())
+        blog(LOG_WARNING, "[Plate] %s", warning.toUtf8().constData());
 }
 void Mixer::resolveInputs() {
     QMap<QString, OBSSource> fresh;
@@ -186,6 +179,16 @@ void Mixer::resolveInputs() {
         for (const auto &c : l.choices)
             fresh.insert(c.id, resolve(c));
     inputs.swap(fresh);
+    QStringList absent;
+    for (const auto &l : state.layers)
+        for (const auto &c : l.choices)
+            if (c.source.isEmpty() && !inputs.value(c.id))
+                absent << c.name;
+    warning =
+        absent.isEmpty()
+            ? QString()
+            : QString("Missing graphics: %1. Restore plugin_config/plate/graphics and reload the collection.")
+                  .arg(absent.join(", "));
 }
 // Studio Mode can use a private scene copy. Identify the video sources in the
 // actual transition graph, including nested scenes, never by the scene name.

@@ -30,7 +30,7 @@ class Mixer {
 
   public:
     Stack state;
-    QString error;
+    QString error, warning;
     Routing route;
     ~Mixer();
     void initialize();

@@ -3,9 +3,11 @@
 #include <mutex>
 
 namespace plate {
-struct Frames {
-    QMap<QString, QImage> thumbnails;
+struct Sample {
+    QImage pixels;
+    QSize sourceSize;
 };
+using Frames = QMap<QString, Sample>;
 // One downscaled texture for one rotating strip of thumbnails.
 // Only the graphics thread touches GS resources while the callback is installed.
 class Monitor {
@@ -24,6 +26,7 @@ class Monitor {
     uint64_t last = 0;
     int offset = 0;
     QStringList keys;
+    QList<QSize> dimensions;
     bool staged = false;
     static void draw(void *, uint32_t, uint32_t);
     void render();
