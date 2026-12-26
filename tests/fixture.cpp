@@ -537,63 +537,90 @@ void releaseDrag() {
     pointerEvent(QEvent::MouseButtonRelease, dropPoint);
     pressed = nullptr;
 }
+// Software rendering can put the raw video callback several frames behind the
+// OBS monitors. Give each Cut a bounded wait for the delivered picture.
+void checkCut(QString name, QImage expected, void (*next)(), int retries = 40) {
+    QImage output;
+    {
+        std::lock_guard guard(frameLock);
+        output = latest;
+    }
+    bool matches = delta(output, expected) < 4;
+    if (!matches && retries > 0) {
+        QTimer::singleShot(100, [=] { checkCut(name, expected, next, retries - 1); });
+        return;
+    }
+    output.save(dir + "/" + name + ".png");
+    require(matches, "Cut output " + name);
+    next();
+}
+void verifyOrder() {
+    require(tile(2, "Main camera") && tile(3, "Presentation"), "layer order");
+    require(delta(b, sample("before-order-take")) < 3, "drag off air");
+#ifdef __linux__
+    auto *view = window->findChild<QWidget *>("preview");
+    double k = qMin((view->width() - 20) / 1280., (view->height() - 20) / 720.);
+    auto origin = view->mapToGlobal(
+        QPoint(qRound(view->width() / 2. - 640 * k), qRound(view->height() / 2. - 360 * k)));
+    auto picture = window->screen()
+                       ->grabWindow(0, origin.x(), origin.y(), qRound(1280 * k), qRound(720 * k))
+                       .toImage()
+                       .scaled(320, 180);
+    picture.save(dir + "/order-preview.png");
+    require(delta(picture, a, {15, 40, 290, 85}) < 45, "native Preview shows foreground camera");
+#endif
+    screenshot("Plate-Order");
+    {
+        std::lock_guard guard(frameLock);
+        require(!mismatch, "raw Program changed during drag");
+        reference = {};
+    }
+    take();
+    QTimer::singleShot(1000, [] {
+        checkCut("order-taken", a, [] {
+            click("layout3");
+            take();
+            QTimer::singleShot(1000, [] {
+                checkCut("reordered-split", QImage(dir + "/split.png"), [] {
+                    layers->close();
+                    layouts->close();
+                    obs_frontend_save();
+                    QTimer::singleShot(600, finish);
+                });
+            });
+        });
+    });
+}
+void dragLayer() {
+    auto *maya = tile(1, "Maya Chen"), *jonas = tile(1, "Jonas Ellis");
+    require(maya->x() < jonas->x() && maya->toolTip().contains("Used in Preview") &&
+                !jonas->toolTip().contains("Used in Preview"),
+            "reorder without activating shot");
+    beginDrag(jonas, tile(0, "Field"), QPoint());
+    releaseDrag();
+    require(tile(1, "Maya Chen")->toolTip().contains("Used in Preview") &&
+                tile(1, "Jonas Ellis")->x() > tile(1, "Maya Chen")->x(),
+            "cross-row drag cancelled");
+    beginDrag(widget<QLabel>("layerName2"), widget<QLabel>("layerName3"), QPoint(0, 16));
+    QTimer::singleShot(300, [] {
+        require(widget<QWidget>("plateDropIndicator")->height() <= 4, "layer insertion mark");
+        screenshot("Plate-Drag-Layer");
+        releaseDrag();
+        QTimer::singleShot(800, verifyOrder);
+    });
+}
 void reorder() {
+    {
+        std::lock_guard guard(frameLock);
+        reference = latest;
+    }
     require(tile(1, "Jonas Ellis")->x() < tile(1, "Maya Chen")->x(), "initial title order");
     beginDrag(tile(1, "Jonas Ellis"), tile(1, "Maya Chen"), QPoint(40, 0));
     QTimer::singleShot(300, [] {
         require(widget<QWidget>("plateDropIndicator")->width() <= 4, "shot insertion mark");
         screenshot("Plate-Drag-Shot");
         releaseDrag();
-        QTimer::singleShot(350, [] {
-            auto *maya = tile(1, "Maya Chen"), *jonas = tile(1, "Jonas Ellis");
-            require(maya->x() < jonas->x() && maya->toolTip().contains("Used in Preview") &&
-                        !jonas->toolTip().contains("Used in Preview"),
-                    "reorder without activating shot");
-            beginDrag(jonas, tile(0, "Field"), QPoint());
-            releaseDrag();
-            require(tile(1, "Maya Chen")->toolTip().contains("Used in Preview") &&
-                        tile(1, "Jonas Ellis")->x() > tile(1, "Maya Chen")->x(),
-                    "cross-row drag cancelled");
-            beginDrag(widget<QLabel>("layerName2"), widget<QLabel>("layerName3"), QPoint(0, 16));
-            QTimer::singleShot(300, [] {
-                require(widget<QWidget>("plateDropIndicator")->height() <= 4, "layer insertion mark");
-                screenshot("Plate-Drag-Layer");
-                releaseDrag();
-                QTimer::singleShot(800, [] {
-                    require(tile(2, "Main camera") && tile(3, "Presentation"), "layer order");
-                    require(delta(b, sample("before-order-take")) < 3, "drag off air");
-#ifdef __linux__
-                    auto *view = window->findChild<QWidget *>("preview");
-                    double k = qMin((view->width() - 20) / 1280., (view->height() - 20) / 720.);
-                    auto origin = view->mapToGlobal(
-                        QPoint(qRound(view->width() / 2. - 640 * k), qRound(view->height() / 2. - 360 * k)));
-                    auto picture =
-                        window->screen()
-                            ->grabWindow(0, origin.x(), origin.y(), qRound(1280 * k), qRound(720 * k))
-                            .toImage()
-                            .scaled(320, 180);
-                    picture.save(dir + "/order-preview.png");
-                    require(delta(picture, a, {15, 40, 290, 85}) < 45,
-                            "native Preview shows foreground camera");
-#endif
-                    screenshot("Plate-Order");
-                    take();
-                    QTimer::singleShot(1300, [] {
-                        require(delta(a, sample("order-taken")) < 4, "camera on top after take");
-                        click("layout3");
-                        take();
-                        QTimer::singleShot(1400, [] {
-                            require(delta(sample("reordered-split"), QImage(dir + "/split.png")) < 4,
-                                    "recalled geometry and held graphics after reorder");
-                            layers->close();
-                            layouts->close();
-                            obs_frontend_save();
-                            QTimer::singleShot(600, finish);
-                        });
-                    });
-                });
-            });
-        });
+        QTimer::singleShot(350, dragLayer);
     });
 }
 
