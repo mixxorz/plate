@@ -1,0 +1,83 @@
+name: Build and rehearse
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends g++ cmake make libobs-dev obs-studio obs-plugins qt6-base-dev libgl1-mesa-dri xvfb xauth python3 fonts-dejavu-core
+      - run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel 2
+          ctest --test-dir build --output-on-failure
+          xvfb-run -a -s '-screen 0 1640x1100x24' python3 tests/run.py
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            preset: windows-x64
+          - os: macos-15
+            preset: macos
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      # The upstream template verifies the dependency archives and builds
+      # the OBS 31.1.1 Development components into sdk/.deps.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: obsproject/obs-plugintemplate
+          ref: 3e7d7ac3b5342cd7d9b88890b9c70b472d1520fc
+          path: sdk
+          persist-credentials: false
+      - run: cmake --preset ${{ matrix.preset }}
+        working-directory: sdk
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06
+        with:
+          version: "6.8.3"
+      - if: runner.os == 'Windows'
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR;$pwd/sdk/.deps;$pwd/sdk/.deps/obs-deps-2025-07-11-x64"
+      - if: runner.os == 'macOS'
+        run: |
+          cmake -B build -G Xcode "-DCMAKE_PREFIX_PATH=$QT_ROOT_DIR;$PWD/sdk/.deps;$PWD/sdk/.deps/obs-deps-2025-07-11-universal" \
+            -DCMAKE_FRAMEWORK_PATH="$PWD/sdk/.deps/Frameworks" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64'
+      - run: cmake --build build --config Release --parallel
+      - run: ctest --test-dir build -C Release --output-on-failure
+      - run: cmake --install build --config Release --prefix dist
+      - name: Package plugin without Qt
+        shell: bash
+        run: |
+          cp README.md LICENSE THIRD_PARTY.md dist/
+          git archive --format=zip --output=dist/source.zip HEAD
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            lipo dist/plate.plugin/Contents/MacOS/plate -verify_arch arm64 x86_64
+            codesign --force --sign - dist/plate.plugin
+            codesign --force --sign - build/Release/plate-test.plugin
+            ditto -c -k --sequesterRsrc dist plate-macos.zip
+          else
+            (cd dist && 7z a ../plate-windows-x64.zip . -tzip)
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: plate-${{ matrix.preset }}
+          path: plate-*.zip
+          if-no-files-found: error
+          retention-days: 7
+      - name: Run packaged plugin in OBS 31.1 and 33
+        run: python tests/desktop.py

@@ -1,10 +1,10 @@
 #pragma once
 #include "monitor.hpp"
-#include <QWidget>
-#include <QPushButton>
-#include <QLabel>
-#include <QScrollArea>
 #include <QBoxLayout>
+#include <QLabel>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QWidget>
 #include <memory>
 
 namespace plate {
@@ -15,17 +15,17 @@ class Surface : public QWidget {
     Stack &s;
     std::unique_ptr<Monitor> monitor;
     QTimer timer;
-    QMap<QString,QImage> cache;
+    QMap<QString, QImage> cache;
     QList<Shot *> shots;
-    Screen *preview,*program;
-    QPushButton *live,*build,*cut,*fade,*add,*store;
-    QScrollArea *rows,*layouts;
+    Screen *preview, *program;
+    QPushButton *live, *build, *cut, *fade, *add, *store;
+    QScrollArea *rows, *layouts;
     QHBoxLayout *body;
-    QWidget *inspector=nullptr;
-    QLabel *output,*status;
-    QString selected,message;
-    bool editing=false;
-    int duration=400;
+    QWidget *inspector = nullptr;
+    QLabel *output, *status;
+    QString selected, message;
+    bool editing = false;
+    int duration = 400;
     Layer *layer();
     void updateScreens();
     void changed();
@@ -37,11 +37,12 @@ class Surface : public QWidget {
     void pickSource();
     void pickImage();
     void title();
-    void ask(QString label,QString value,std::function<void(QString)> done);
+    void ask(QString label, QString value, std::function<void(QString)> done);
     void switchBus(int ms);
     void showEvent(QShowEvent *) override;
     void hideEvent(QHideEvent *) override;
-public:
-    explicit Surface(Mixer &m,QWidget *owner);
+
+  public:
+    explicit Surface(Mixer &m, QWidget *owner);
 };
-}
+} // namespace plate

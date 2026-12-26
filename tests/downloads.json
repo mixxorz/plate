@@ -1,0 +1,12 @@
+{
+  "31.1.0": {
+    "macOS-Apple.dmg": "cc631294c08ce867ac127a351c615dc4388cac2aaaec5fcaa249ce8c183962bc",
+    "macOS-Intel.dmg": "156292d280bc41fc6dba55525d8b622fa3d73af98e6d14fbe43a1fd09bb80332",
+    "Windows-x64.zip": "551cb5c48b3103a4fc5a691eaa1e315e4fb40ffa1bc4e06b8eb4a01850af7f65"
+  },
+  "33.0.3": {
+    "macOS-Apple.dmg": "92212873b6f84c54285203cac3f846590ac00dfad76b312cf266100ff5edf0c8",
+    "macOS-Intel.dmg": "45269723d1265563524cb3d635fe090a0b0e1104e3a2eb02ee5355bd16742903",
+    "Windows-x64.zip": "18a68c325adbda6f6082d5281021a8d1e35a6432842800618e8690b71925c107"
+  }
+}

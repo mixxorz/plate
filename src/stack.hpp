@@ -7,7 +7,7 @@
 #include <QUuid>
 
 namespace plate {
-inline QString uid() {return QUuid::createUuid().toString(QUuid::WithoutBraces);}
+inline QString uid() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
 
 // A choice is immutable. Revisions receive new IDs even if the label is unchanged.
 struct Choice {
@@ -23,13 +23,13 @@ struct Layer {
 struct Cue {
     QString choice;
     bool visible = false;
-    QRectF box{0,0,100,100};
+    QRectF box{0, 0, 100, 100};
     bool fill = false;
     bool operator==(const Cue &other) const {
-        return choice==other.choice && visible==other.visible && box==other.box && fill==other.fill;
+        return choice == other.choice && visible == other.visible && box == other.box && fill == other.fill;
     }
 };
-using Layout=QMap<QString,Cue>;
+using Layout = QMap<QString, Cue>;
 struct Preset {
     QString name;
     Layout layout;
@@ -37,7 +37,7 @@ struct Preset {
 struct Stack {
     QList<Layer> layers; // top first
     QList<Preset> presets;
-    Layout preview,program;
+    Layout preview, program;
     QStringList programOrder;
     QStringList order() const;
     void take();
@@ -48,4 +48,4 @@ struct Stack {
     QByteArray save() const;
     bool load(const QByteArray &);
 };
-}
+} // namespace plate
