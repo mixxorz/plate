@@ -111,8 +111,13 @@ Surface::Surface() {
         ask("Layer name", {}, [this](QString n) { stage([&](Stack &s) { s.layers.prepend(Layer{n}); }); });
     });
     connect(layouts.add, &QPushButton::clicked, this, [this] {
-        ask("Layout name", {},
-            [this](QString n) { stage([&](Stack &s) { s.presets.append(Preset{n, s.memory()}); }); });
+        ask("Layout name", {}, [this](QString n) {
+            stage([&](Stack &s) {
+                auto saved = s.memory();
+                if (!saved.isEmpty())
+                    s.presets.append(Preset{n, saved});
+            });
+        });
     });
     connect(&timer, &QTimer::timeout, this, &Surface::poll);
     timer.start(125);
@@ -230,7 +235,8 @@ void Surface::draw() {
     auto r = mix->route;
     bool enabled = configured && r.studio && !r.busy && unavailable.isEmpty();
     layers.add->setEnabled(enabled);
-    layouts.add->setEnabled(enabled && !s.layers.isEmpty());
+    bool hasLayers = !s.memory().isEmpty();
+    layouts.add->setEnabled(enabled && hasLayers);
     QString info = message;
     layers.status->setObjectName("plateStatus");
     layers.status->setTextFormat(Qt::PlainText);
@@ -249,12 +255,18 @@ void Surface::draw() {
         info = "Add a layer, then use its ⋮ menu to add a source.";
     layers.status->setText(info);
     layers.status->setVisible(!info.isEmpty());
-    layouts.status->setText(!mix->warning.isEmpty() ? mix->warning
-                            : !configured           ? "Set up Plate Layers first."
-                            : !r.studio             ? "Enable Studio Mode."
-                                                    : "");
-    layouts.status->setVisible(!layouts.status->text().isEmpty());
-    if ((!configured || s.presets.isEmpty()) && unavailable.isEmpty()) {
+    QString hint = mix->warning;
+    if (hint.isEmpty()) {
+        if (!configured)
+            hint = "Set up Plate Layers first.";
+        else if (!r.studio)
+            hint = "Enable Studio Mode.";
+        else if (!hasLayers)
+            hint = "In Plate Layers, choose ⋮ → Include in Layouts on at least one layer.";
+    }
+    layouts.status->setText(hint);
+    layouts.status->setVisible(!hint.isEmpty());
+    if ((!configured || !hasLayers || s.presets.isEmpty()) && unavailable.isEmpty()) {
         auto *open = new QPushButton("Show Plate Layers");
         list->addWidget(open);
         connect(open, &QPushButton::clicked, this, [this] {
@@ -306,7 +318,7 @@ void Surface::draw() {
         name->setTextFormat(Qt::PlainText);
         name->setText(name->fontMetrics().elidedText(l.name, Qt::ElideRight, 86));
         name->setFixedWidth(88);
-        name->setToolTip(l.name + (l.independent ? " · Held across layouts" : ""));
+        name->setToolTip(l.name + (l.independent ? " · Independent" : " · Included in layouts"));
         line->addWidget(name);
         auto *options = new QPushButton;
         options->setObjectName("layer" + QString::number(row));
@@ -365,12 +377,12 @@ void Surface::draw() {
         monitor->update(*mix);
     for (int i = 0; i < s.presets.size(); ++i) {
         auto &preset = s.presets.at(i);
+        const auto active = s.included(preset.layout);
         auto matches = [&](const Layout *m) {
-            if (!m)
+            if (!m || active.isEmpty())
                 return false;
-            for (auto &l : s.layers)
-                if (!l.independent && preset.layout.contains(l.id) &&
-                    !(m->value(l.id) == preset.layout.value(l.id)))
+            for (auto it = active.cbegin(); it != active.cend(); ++it)
+                if (!(m->value(it.key()) == it.value()))
                     return false;
             return true;
         };
@@ -379,8 +391,10 @@ void Surface::draw() {
         auto *body = new QHBoxLayout(btn);
         body->setContentsMargins(12, 3, 5, 3);
         btn->setObjectName("layout" + QString::number(i));
-        btn->setEnabled(enabled);
+        btn->setEnabled(enabled && !active.isEmpty());
         caption(btn, body, preset.name, matches(preview), matches(program));
+        if (active.isEmpty())
+            btn->setToolTip("None of this layout’s saved layers are included.");
         list->addWidget(btn);
         connect(btn, &QPushButton::clicked, this,
                 [this, m = preset.layout] { stage([&](Stack &s) { s.recall(m); }); });
@@ -410,10 +424,10 @@ void Surface::layerMenu(QString id, QPoint point) {
     action("title", "New Lower Third…", [=] { title(id); });
     m->addSeparator();
     action("geometry", "Edit Transform…", [=] { geometry(id); });
-    auto *hold = action("hold", "Hold Across Layouts",
-                        [=] { editLayer(id, [](Layer &l, Cue &) { l.independent = !l.independent; }); });
-    hold->setCheckable(true);
-    hold->setChecked(s.layers.at(i).independent);
+    auto *include = action("include", "Include in Layouts",
+                           [=] { editLayer(id, [](Layer &l, Cue &) { l.independent = !l.independent; }); });
+    include->setCheckable(true);
+    include->setChecked(!s.layers.at(i).independent);
     m->addSeparator();
     action("rename", "Rename…", [=, name = s.layers.at(i).name] {
         ask("Layer name", name, [=](QString n) { editLayer(id, [&](Layer &l, Cue &) { l.name = n; }); });

@@ -550,10 +550,14 @@ void arrange() {
     click("setup");
     enter("addLayer", "Background");
     image("Midnight");
+    require(!widget<QPushButton>("saveLayout")->isEnabled(), "new layers start independent");
+    action(0, "include");
     enter("addLayer", "Camera");
     enter("source", "Main camera");
+    action(0, "include");
     enter("addLayer", "Slides");
     enter("source", "Presentation");
+    action(0, "include");
     click("visibility0");
     enter("saveLayout", "Camera");
     tile(0, "Presentation")->click();
@@ -564,13 +568,19 @@ void arrange() {
     frame(1, "right");
     frame(0, "left");
     enter("saveLayout", "Split screen");
+    for (int row = 0; row < 3; ++row)
+        action(row, "include");
+    auto *empty = widget<QPushButton>("layout3");
+    require(!empty->isEnabled() && empty->accessibleName() == "Split screen" &&
+                !widget<QPushButton>("saveLayout")->isEnabled(),
+            "no empty layout recall, tally or save");
+    for (int row = 0; row < 3; ++row)
+        action(row, "include");
     click("layout0");
     enter("addLayer", "Lower thirds");
-    action(0, "hold");
     title("Jonas Ellis", "Design researcher");
     title("Maya Chen", "Creative director");
     enter("addLayer", "Brand");
-    action(0, "hold");
     image("Field");
 
     QTimer::singleShot(900, [] {

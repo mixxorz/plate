@@ -17,7 +17,8 @@ struct Choice {
 struct Layer {
     QString name, id = uid();
     QList<Choice> choices;
-    bool independent = false;
+    // Keep the persisted flag in its original sense. Only new layers default to independent.
+    bool independent = true;
     const Choice *find(const QString &key) const;
 };
 struct Cue {
@@ -47,6 +48,7 @@ struct Stack {
     void reset();
     void restoreOrder(const QStringList &);
     Layout memory() const;
+    Layout included(const Layout &) const;
     void recall(const Layout &);
     void erase(const QString &layer);
     QByteArray save() const;

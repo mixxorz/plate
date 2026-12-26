@@ -18,9 +18,11 @@ Plate never issues a Program switch, mute, stream or record command. Its scenes 
 
 ## Layouts
 
-Choose **Save Layout** in Plate Layouts to remember selection, visibility and framing. Click a layout to stage it. Right-click to replace, move to the top or remove it. **Hold Across Layouts** excludes a layer from new layouts and skips it during recall. Layers absent from a saved layout stay as staged. Order belongs to the layer stack.
+New layers are independent. In **Plate Layers**, open **⋮ → Include in Layouts** for each layer you want a layout to control. Leave it unchecked for graphics that should stay as staged. Earlier collections retain their existing choices.
 
-For a 16:9 show, add a background, camera and presentation in that order. Save these four layouts using the same two inputs. Add a held logo or lower third above them.
+Choose **Save Layout** to remember the included layers’ visibility, source, position, size and crop. Click a layout to stage it. Right-click to replace, move to the top or remove it. A layer must be included and present in the saved layout to change on recall. Order belongs to the layer stack. Save is disabled until you include a layer. Layouts with no included layers are inactive and show no tallies.
+
+For a 16:9 show, add a background, camera and presentation in that order. Enable **Include in Layouts** on those three layers. Save these four layouts using the same two inputs. Add a logo or lower third above them and leave it independent.
 
 | Layout | Presentation | Camera |
 | --- | --- | --- |

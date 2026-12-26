@@ -12,12 +12,24 @@ using namespace plate;
 int main() {
     Stack s;
     Layer title{"Titles"}, video{"Video"};
-    title.independent = true;
+    CHECK(title.independent && video.independent);
+    Stack legacy;
+    CHECK(legacy.load(R"json({"version":2,"layers":[
+        {"id":"50caa712-96a4-47ef-ac7c-7e15f8914579","name":"Camera","independent":false},
+        {"id":"3ab63f82-d8a0-4ff2-ab79-03af54037117","name":"Logo","independent":true},
+        {"id":"2dbd1c58-9030-49b1-af8b-718100851518","name":"Slides"}]})json"));
+    CHECK(legacy.memory().size() == 2 && legacy.memory().contains(legacy.layers.first().id) &&
+          !legacy.memory().contains(legacy.layers.at(1).id));
+    Stack migrated;
+    CHECK(migrated.load(legacy.save()) && migrated.memory() == legacy.memory());
     title.choices = {{"First"}, {"Second"}};
     video.choices = {{"Input", uid()}};
     s.layers = {title, video};
     s.preview[title.id] = {title.choices.first().id, true};
     s.preview[video.id] = {video.choices.first().id, true};
+    CHECK(s.memory().isEmpty() && s.included(s.preview).isEmpty());
+    s.layers.last().independent = false;
+    CHECK(s.memory().size() == 1 && s.memory().contains(video.id));
     s.take();
     CHECK(s.fresh);
     s.reset();

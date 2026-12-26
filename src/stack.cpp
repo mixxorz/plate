@@ -47,11 +47,14 @@ Layout Stack::memory() const {
             m[l.id] = preview.value(l.id);
     return m;
 }
-void Stack::recall(const Layout &m) {
+Layout Stack::included(const Layout &saved) const {
+    Layout active;
     for (const auto &l : layers)
-        if (!l.independent && m.contains(l.id))
-            preview[l.id] = m.value(l.id);
+        if (!l.independent && saved.contains(l.id))
+            active[l.id] = saved.value(l.id);
+    return active;
 }
+void Stack::recall(const Layout &m) { preview.insert(included(m)); }
 void Stack::erase(const QString &id) {
     if (program.value(id).visible)
         return;
@@ -127,7 +130,8 @@ bool Stack::load(const QByteArray &data) {
         Layer l{o["name"].toString(), o["id"].toString()};
         if (QUuid(l.id).isNull() || s.order().contains(l.id))
             return false;
-        l.independent = o["independent"].toBool();
+        // Versions 1 and 2 treated an omitted flag as participating in layouts.
+        l.independent = o["independent"].toBool(false);
         for (auto v : o["choices"].toArray()) {
             auto c = v.toObject();
             Choice ch{c["name"].toString(), c["source"].toString(), c["subtitle"].toString(),
