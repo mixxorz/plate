@@ -2,47 +2,51 @@
 #include "monitor.hpp"
 #include <QBoxLayout>
 #include <QLabel>
+#include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
-#include <QWidget>
+#include <QTimer>
 #include <memory>
 
 namespace plate {
-class Screen;
-class Shot;
-class Surface : public QWidget {
-    Mixer &mix;
-    Stack &s;
+class Surface : public QObject {
+    struct Panel {
+        QPointer<QWidget> root;
+        QScrollArea *scroll;
+        QLabel *status;
+        QPushButton *add;
+    } layers, layouts;
+    std::unique_ptr<Mixer> mix;
     std::unique_ptr<Monitor> monitor;
+    QByteArray unavailable;
     QTimer timer;
     QMap<QString, QImage> cache;
-    QList<Shot *> shots;
-    Screen *preview, *program;
-    QPushButton *live, *build, *cut, *fade, *add, *store;
-    QScrollArea *rows, *layouts;
-    QHBoxLayout *body;
-    QWidget *inspector = nullptr;
-    QLabel *output, *status, *previewTitle, *programTitle;
-    QString selected, message;
-    bool editing = false;
-    int duration = 400;
-    Layer *layer();
-    void updateScreens();
-    void changed();
-    void redraw();
-    void drawLayers();
-    void drawLayouts();
-    void inspect();
-    void addChoice(Choice);
-    void pickSource();
-    void pickImage();
-    void title();
-    void ask(QString label, QString value, std::function<void(QString)> done);
-    void switchBus(int ms);
-    void showEvent(QShowEvent *) override;
-    void hideEvent(QHideEvent *) override;
+    QPointer<QWidget> editor;
+    QString message;
+    bool configured = false;
+    Panel panel(const char *, const char *, QString);
+    void poll();
+    void draw();
+    void thumbnails();
+    void stage(const std::function<void(Stack &)> &);
+    void editLayer(QString, const std::function<void(Layer &, Cue &)> &);
+    void ask(QString, QString, std::function<void(QString)>);
+    void layerMenu(QString, QPoint);
+    void presetMenu(int, QPoint);
+    void addChoice(QString, Choice);
+    void pickSource(QString);
+    void pickImage(QString);
+    void title(QString);
+    void geometry(QString);
 
   public:
-    explicit Surface(Mixer &m, QWidget *owner);
+    Surface();
+    void clear();
+    void ensureLoaded() {
+        if (!mix)
+            load({});
+    }
+    void load(const QByteArray &);
+    QByteArray save() const;
 };
 } // namespace plate

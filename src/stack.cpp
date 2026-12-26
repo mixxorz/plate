@@ -17,18 +17,26 @@ QStringList Stack::order() const {
     return ids;
 }
 void Stack::take() {
-    program = preview;
+    auto previous = programOrder;
     programOrder = order();
+    preview.swap(program);
+    live = 1 - live;
+    fresh = true;
+    restoreOrder(previous);
 }
 void Stack::reset() {
     preview = program;
+    restoreOrder(programOrder);
+    fresh = false;
+}
+void Stack::restoreOrder(const QStringList &ids) {
     QList<Layer> original;
-    for (const auto &id : programOrder)
+    for (const auto &id : ids)
         for (const auto &l : layers)
             if (l.id == id)
                 original << l;
     for (const auto &l : layers)
-        if (!programOrder.contains(l.id))
+        if (!ids.contains(l.id))
             original << l;
     layers = original;
 }
@@ -92,7 +100,11 @@ QByteArray Stack::save() const {
     }
     for (auto &p : presets)
         memories.append(QJsonObject{{"name", p.name}, {"layout", encode(p.layout)}});
-    return QJsonDocument(QJsonObject{{"version", 1},
+    return QJsonDocument(QJsonObject{{"version", 2},
+                                     {"sceneA", scenes[0]},
+                                     {"sceneB", scenes[1]},
+                                     {"live", live},
+                                     {"fresh", fresh},
                                      {"layers", rows},
                                      {"presets", memories},
                                      {"preview", encode(preview)},
@@ -102,9 +114,14 @@ QByteArray Stack::save() const {
 }
 bool Stack::load(const QByteArray &data) {
     auto root = QJsonDocument::fromJson(data).object();
-    if (root["version"].toInt() != 1 || !root["layers"].isArray())
+    int version = root["version"].toInt();
+    if ((version != 1 && version != 2) || !root["layers"].isArray())
         return false;
     Stack s;
+    s.scenes[0] = root["sceneA"].toString();
+    s.scenes[1] = root["sceneB"].toString();
+    s.live = root["live"].toInt() == 1 ? 1 : 0;
+    s.fresh = root["fresh"].toBool();
     for (auto r : root["layers"].toArray()) {
         auto o = r.toObject();
         Layer l{o["name"].toString(), o["id"].toString()};

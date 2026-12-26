@@ -18,10 +18,16 @@ def prepare(root):
         dest.write_text(value if isinstance(value, str) else json.dumps(value))
 
     config = (
-        "[General]\nMacOSPermissionsDialogLastShown=1\nFirstRun=true\nEnableAutoUpdates=false\n"
+        "[General]\nMacOSPermissionsDialogLastShown=1\nFirstRun=true\nWarnedAboutClosingDocks=true\nEnableAutoUpdates=false\n"
         "[Basic]\nProfile=Rehearsal\nProfileDir=Rehearsal\nSceneCollection=Rehearsal\n"
         "SceneCollectionFile=Rehearsal\nConfigOnNewProfile=false\n"
     )
+    # Exercise native scene sharing, swap and private copy options in isolation.
+    config += "[BasicWindow]\n" + {
+        "references": "SceneDuplicationMode=true\n",
+        "copy": "SceneDuplicationMode=true\nEditPropertiesMode=true\n",
+        "direct": "SceneDuplicationMode=false\nSwapScenesMode=false\n",
+    }[os.environ.get("PLATE_SCENES", "references")]
     put("global.ini", config)
     put("user.ini", config)
     # Use a smaller 16:9 canvas on the hosted Mac to limit rendering delays.
@@ -43,6 +49,11 @@ def prepare(root):
             "name": "Rehearsal",
             "sources": [
                 {"id": "scene", "name": "Rehearsal", "settings": {"items": []}}
+            ],
+            "quick_transitions": [
+                {"name": "Cut", "duration": 300, "id": 1},
+                {"name": "Fade", "duration": 300, "id": 2},
+                {"name": "Fade", "duration": 300, "id": 3, "fade_to_black": True},
             ],
             "current_scene": "Rehearsal",
             "current_program_scene": "Rehearsal",

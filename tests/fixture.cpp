@@ -4,16 +4,21 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
+#include <QDockWidget>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QInputDialog>
 #include <QLineEdit>
-#include <QMouseEvent>
+#include <QMainWindow>
+#include <QMenu>
 #include <QPainter>
 #include <QPointer>
 #include <QPushButton>
+#include <QScreen>
 #include <QTimer>
+#include <QToolButton>
 #include <atomic>
 #include <cmath>
 #include <mutex>
@@ -26,7 +31,7 @@ OBS_DECLARE_MODULE()
 namespace {
 QString dir;
 QPointer<QWidget> window;
-QAction *tools;
+QDockWidget *layers, *layouts;
 std::mutex frameLock;
 QImage latest, intermediate;
 bool fading = false;
@@ -184,21 +189,85 @@ void setup() {
     };
     cameraId = input("Main camera", "camera");
     deckId = input("Presentation", "slides");
-    OBSSourceAutoRelease out = obs_source_create("plate_output", "Plate Program", nullptr, nullptr);
+
     OBSSourceAutoRelease audio = obs_source_create("plate_signal", "House audio", nullptr, nullptr);
-    require(out && audio && obs_scene_add(scene, out) && obs_scene_add(scene, audio),
-            "operator output scene");
+    require(audio, "independent audio");
+    obs_set_output_source(1, audio);
 }
-void openPlate() {
-    auto *obs = static_cast<QWidget *>(obs_frontend_get_main_window());
-    for (auto *a : obs->findChildren<QAction *>())
-        if (a->text() == "Plate")
-            tools = a;
-    require(tools, "Tools > Plate");
-    tools->trigger();
-    window = obs->findChild<QWidget *>("plate");
-    require(window && window->isVisible(), "window opens");
-    window->resize(1400, 960);
+void showDocks() {
+    auto *obs = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+    window = obs;
+    auto *menu = obs->findChild<QMenu *>("menuDocks");
+    require(menu, "Docks menu");
+    auto open = [&](QString id) {
+        auto *dock = obs->findChild<QDockWidget *>(id);
+        require(dock && menu->actions().contains(dock->toggleViewAction()), "native Docks action " + id);
+        if (!dock->isVisible())
+            dock->toggleViewAction()->trigger();
+        require(dock->isVisible(), "dock opens");
+        return dock;
+    };
+    layers = open("plate-layers");
+    layouts = open("plate-layouts");
+    // Test-only arrangement, just as an operator drags docks into place.
+    obs->showNormal();
+#ifdef __linux__
+    obs->setGeometry(0, 0, 1440, 900);
+#else
+    obs->resize(1120, 750);
+#endif
+    for (auto *d : {layouts, layers}) {
+        d->setFloating(false);
+        obs->addDockWidget(Qt::BottomDockWidgetArea, d);
+    }
+    auto *scenes = obs->findChild<QDockWidget *>("scenesDock");
+    auto *sources = obs->findChild<QDockWidget *>("sourcesDock");
+    auto *mixer = obs->findChild<QDockWidget *>("mixerDock");
+    auto *transitions = obs->findChild<QDockWidget *>("transitionsDock");
+    if (scenes && sources && mixer && transitions) {
+        obs->tabifyDockWidget(scenes, sources);
+        obs->tabifyDockWidget(scenes, transitions);
+        scenes->raise();
+        obs->splitDockWidget(mixer, layers, Qt::Horizontal);
+        obs->splitDockWidget(layers, layouts, Qt::Horizontal);
+        obs->resizeDocks({scenes, mixer, layers, layouts}, {185, 210, 550, 200}, Qt::Horizontal);
+        obs->resizeDocks({layers}, {344}, Qt::Vertical);
+    }
+}
+void screenshot(QString name) {
+#ifdef __linux__
+    auto *screen = window->screen();
+    require(screen->grabWindow(0, 0, 0, window->width(), window->height()).save(dir + "/" + name + ".png"),
+            "OBS screenshot");
+#else
+    Q_UNUSED(name);
+#endif
+}
+QPushButton *transition() {
+    for (auto *b : window->findChildren<QPushButton *>())
+        if (b->isVisible() && b->text() == "Transition")
+            return b;
+    require(false, "native Transition button");
+    return nullptr;
+}
+void take(bool fade = false) {
+    obs_frontend_source_list list{};
+    obs_frontend_get_transitions(&list);
+    bool found = false;
+    for (size_t i = 0; i < list.sources.num; ++i) {
+        auto *src = list.sources.array[i];
+        if (qstrcmp(obs_source_get_unversioned_id(src), fade ? "fade_transition" : "cut_transition") == 0) {
+            obs_frontend_set_current_transition(src);
+            found = true;
+            break;
+        }
+    }
+    obs_frontend_source_list_free(&list);
+    if (fade)
+        obs_frontend_set_transition_duration(2000);
+    auto *button = transition();
+    require(found && button->isEnabled(), "ready for native transition");
+    button->click();
 }
 template <class T> T *widget(QString name) {
     QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
@@ -214,11 +283,11 @@ void click(QString id) {
     require(b->isEnabled(), "disabled " + id);
     b->click();
 }
-QPushButton *tile(int row, QString text) {
+QToolButton *tile(int row, QString text) {
     QApplication::processEvents();
-    for (auto *b : window->findChildren<QPushButton *>())
+    for (auto *b : window->findChildren<QToolButton *>())
         if (b->isVisible() && b->objectName().startsWith("shot" + QString::number(row) + "_") &&
-            b->text() == text)
+            b->accessibleName().startsWith(text))
             return b;
     require(false, "missing tile " + text);
     return nullptr;
@@ -231,14 +300,31 @@ template <class T> T *dialog() {
     require(false, "dialog");
     return nullptr;
 }
+void action(int row, QString key) {
+    click("layer" + QString::number(row));
+    auto *m = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+    require(m, "layer context menu");
+    auto *a = m->findChild<QAction *>(key);
+    require(a && a->isEnabled(), "menu action " + key);
+    m->hide();
+    a->trigger();
+}
+void frame(int row, QString key) {
+    action(row, "geometry");
+    click(key);
+    dialog<QDialog>()->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+}
 void enter(QString id, QString name) {
-    click(id);
+    if (id == "source")
+        action(0, id);
+    else
+        click(id);
     auto *d = dialog<QInputDialog>();
     d->setTextValue(name);
     static_cast<QDialog *>(d)->accept();
 }
 void image(QString name) {
-    click("image");
+    action(0, "image");
     auto *d = dialog<QFileDialog>();
     d->setDirectory(dir);
     auto *filename = d->findChild<QLineEdit *>("fileNameEdit");
@@ -247,8 +333,8 @@ void image(QString name) {
     static_cast<QDialog *>(d)->accept();
     require(tile(0, name), "image imported");
 }
-void title(QString name, QString detail) {
-    click("title");
+void title(QString name, QString detail, int row = 0) {
+    action(row, "title");
     auto *d = widget<QDialog>("titleEditor");
     auto *primary = d->findChild<QLineEdit *>("titleName");
     auto *secondary = d->findChild<QLineEdit *>("titleDetail");
@@ -309,7 +395,7 @@ void verifyC() {
     feed("banner");
     QTimer::singleShot(1250, [] {
         click("layout1");
-        click("cut");
+        take();
         QTimer::singleShot(1250, [] {
             auto overlay = sample("overlay");
             require(overlay.pixelColor(6, 6).green() > 190 && delta(a, overlay, {10, 42, 300, 130}) < 4,
@@ -318,8 +404,9 @@ void verifyC() {
             QTimer::singleShot(1250, [] {
                 require(delta(b, sample("external")) < 4, "external feed stays live");
                 click("layout3");
-                click("cut");
-                click("exit");
+                take();
+                layers->close();
+                layouts->close();
                 obs_frontend_save();
                 QTimer::singleShot(600, finish);
             });
@@ -342,64 +429,95 @@ void settle() {
     require(tile(2, "Presentation")->accessibleName().contains("Program") &&
                 !tile(3, "Main camera")->accessibleName().contains("Program"),
             "B tally");
-    click("exit");
-    QTimer::singleShot(500, [] {
-        require(!window->isVisible() && delta(b, sample("closed")) < 3, "B survives exit");
-        openPlate();
-        click("cut");
-        QTimer::singleShot(1550, verifyC);
+
+    layers->close();
+    layouts->close();
+    obs_frontend_set_preview_program_mode(false);
+    QTimer::singleShot(1100, [] {
+        require(!layers->isVisible() && !layouts->isVisible() && delta(b, sample("closed")) < 3,
+                "B survives dock and Studio Mode exit");
+        showDocks();
+        QTimer::singleShot(450, [] {
+            require(!widget<QPushButton>("layout3")->isEnabled(), "no staging in normal mode");
+            obs_frontend_set_preview_program_mode(true);
+            QTimer::singleShot(700, [] {
+                click("layout3");
+                QTimer::singleShot(650, [] {
+                    require(delta(b, sample("C-preview")) < 3, "C stays in Preview");
+                    take();
+                    QTimer::singleShot(1550, verifyC);
+                });
+            });
+        });
     });
 }
 void fade() {
     require(delta(a, sample("staged")) < 3, "edits leaked to Program");
-    click("reset");
+    tile(1, "Maya Chen")->click();
+    tile(0, "Field")->click();
     click("layout2");
-    click("live");
-    widget<QComboBox>("speed")->setCurrentIndex(4);
     before = sound;
     {
         std::lock_guard guard(frameLock);
         fading = true;
     }
-    click("fade");
-    QTimer::singleShot(500, [] {
-        click("layout3");
-        for (auto id : {"cut", "fade"}) {
-            auto *btn = widget<QPushButton>(id);
-            require(!btn->isEnabled(), "busy gate");
-            btn->click();
-            QMetaObject::invokeMethod(btn, "clicked", Qt::DirectConnection, Q_ARG(bool, false));
-        }
+    take(true);
+    QTimer::singleShot(650, [] {
+        auto *c = widget<QPushButton>("layout3");
+        require(!c->isEnabled() && !transition()->isEnabled(), "busy gate");
+        c->click();
+        QMetaObject::invokeMethod(c, "clicked", Qt::DirectConnection, Q_ARG(bool, false));
+        transition()->click();
+        bool cut = false;
+        for (auto *b : window->findChildren<QPushButton *>())
+            if (b->isVisible() && b->text() == "Cut") {
+                cut = true;
+                require(!b->isEnabled(), "native Cut locked");
+                b->click();
+            }
+        require(cut, "native Quick Transition Cut");
     });
-    QTimer::singleShot(3550, settle);
+    QTimer::singleShot(3900, settle);
 }
 void live() {
-    require(frames > 3, "raw video callback");
+    require(frames > 3, "raw output");
     a = sample("A");
     require(a.pixelColor(6, 6).green() < 165, "A camera pixel");
-    require(window->grab().save(dir + "/Plate-Live.png"), "Live screenshot");
-    click("build");
-    click("layer3");
-    QTimer::singleShot(500, [] {
-        require(window->grab().save(dir + "/Plate-Build.png"), "Build screenshot");
-        auto *view = widget<QWidget>("green");
-        auto drag = [view](QEvent::Type event, QPoint pos, Qt::MouseButton button) {
-            QMouseEvent e(event, pos, view->mapToGlobal(pos), button, Qt::LeftButton, Qt::NoModifier);
-            QApplication::sendEvent(view, &e);
-        };
-        QPoint here(view->width() * 7 / 8, view->height() / 2);
-        drag(QEvent::MouseButtonPress, here, Qt::LeftButton);
-        drag(QEvent::MouseMove, here - QPoint(35, 0), Qt::NoButton);
-        drag(QEvent::MouseButtonRelease, here - QPoint(35, 0), Qt::LeftButton);
-        require(widget<QDoubleSpinBox>("X")->value() < 74, "drag changes Preview geometry");
-        click("layer1");
-        title("Ari Vega", "Product strategist");
-        click("layer0");
-        image("Midnight");
-        QTimer::singleShot(600, fade);
+    click("layout3");
+    QTimer::singleShot(1200, [] {
+        require(delta(a, sample("split-preview")) < 3, "split stays off air");
+        screenshot("Plate-Compact");
+#ifdef __linux__
+        window->resize(1840, 1000);
+        auto *obs = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+        auto *scenes = obs->findChild<QDockWidget *>("scenesDock");
+        auto *sources = obs->findChild<QDockWidget *>("sourcesDock");
+        auto *mixer = obs->findChild<QDockWidget *>("mixerDock");
+        auto *transitions = obs->findChild<QDockWidget *>("transitionsDock");
+        if (scenes && sources && mixer && transitions) {
+            obs->splitDockWidget(scenes, sources, Qt::Horizontal);
+            obs->splitDockWidget(layouts, transitions, Qt::Horizontal);
+            obs->resizeDocks({scenes, sources, mixer, layers, layouts, transitions},
+                             {175, 190, 230, 550, 170, 205}, Qt::Horizontal);
+        }
+#endif
+        QTimer::singleShot(700, [] {
+            screenshot("Plate-Docks");
+#ifdef __linux__
+            click("layer1");
+            QApplication::processEvents();
+            screenshot("Plate-Layer-Menu");
+            QApplication::activePopupWidget()->close();
+#endif
+            frame(3, "full");
+            title("Ari Vega", "Product strategist", 1);
+            image("Midnight");
+            QTimer::singleShot(650, fade);
+        });
     });
 }
 void arrange() {
+    click("setup");
     enter("addLayer", "Background");
     image("Midnight");
     enter("addLayer", "Camera");
@@ -413,34 +531,35 @@ void arrange() {
     tile(1, "Off")->click();
     enter("saveLayout", "Slides");
     tile(1, "Main camera")->click();
-    click("right");
-    click("layer0");
-    click("left");
+    frame(1, "right");
+    frame(0, "left");
     enter("saveLayout", "Split screen");
     click("layout0");
     enter("addLayer", "Lower thirds");
-    click("hold");
+    action(0, "hold");
     title("Jonas Ellis", "Design researcher");
     title("Maya Chen", "Creative director");
     enter("addLayer", "Brand");
-    click("hold");
+    action(0, "hold");
     image("Field");
-    click("cut");
-    click("layout3");
-    click("live");
-    QTimer::singleShot(1600, live);
+
+    QTimer::singleShot(900, [] {
+        require(sample("before").pixelColor(6, 6).green() < 10, "setup leaves original scene live");
+        take();
+        QTimer::singleShot(1700, live);
+    });
 }
 void switchCollections() {
-    openPlate();
     obs_frontend_set_current_scene_collection("Spare");
-    QTimer::singleShot(1250, [] {
-        require(!window, "previous stack released");
-        openPlate();
-        require(!widget<QPushButton>("cut")->isEnabled(), "other collection starts empty");
-        obs_frontend_set_current_scene_collection("Rehearsal");
-        QTimer::singleShot(1900, [] {
-            require(delta(sample("returned"), QImage(dir + "/A.png")) < 4, "collection round trip");
-            finish();
+    QTimer::singleShot(1300, [] {
+        showDocks();
+        QTimer::singleShot(500, [] {
+            require(widget<QPushButton>("setup"), "separate collection starts empty");
+            obs_frontend_set_current_scene_collection("Rehearsal");
+            QTimer::singleShot(1900, [] {
+                require(delta(sample("returned"), QImage(dir + "/A.png")) < 4, "collection round trip");
+                finish();
+            });
         });
     });
 }
@@ -450,32 +569,35 @@ void start() {
     audio_convert_info ai{48000, AUDIO_FORMAT_FLOAT_PLANAR, SPEAKERS_STEREO};
     obs_add_raw_audio_callback(0, &ai, testAudio, nullptr);
     if (qEnvironmentVariableIsSet("PLATE_RESTART")) {
-        openPlate();
+        showDocks();
         QTimer::singleShot(1600, [] {
             require(delta(sample("restart"), QImage(dir + "/split.png")) < 4, "Program restored");
             require(tile(3, "Main camera")->accessibleName().contains("Program"), "tally restored");
             click("layout0");
-            click("cut");
-            click("exit");
+            take();
+            layers->close();
+            layouts->close();
             QTimer::singleShot(1400, [] {
                 require(delta(sample("recalled"), QImage(dir + "/A.png")) < 4, "camera recalled");
-                OBSSourceAutoRelease bank = obs_get_source_by_name("Inputs");
+
+                obs_frontend_set_preview_program_mode(false);
+                OBSSourceAutoRelease bank = obs_get_source_by_name("Rehearsal");
                 obs_frontend_set_current_scene(bank);
-                QTimer::singleShot(800, [] {
-                    OBSSourceAutoRelease src = obs_frontend_get_current_scene();
-                    require(qstrcmp(obs_source_get_name(src), "Inputs") == 0, "OBS scene switching");
-                    // Return to the original scene for the audio verification.
-                    OBSSourceAutoRelease main = obs_get_source_by_name("Rehearsal");
+                QTimer::singleShot(1000, [] {
+                    require(sample("fallback").pixelColor(6, 6).green() < 10, "normal scene output");
+                    OBSSourceAutoRelease main = obs_get_source_by_name("Plate B");
+                    require(main, "Plate B scene");
                     obs_frontend_set_current_scene(main);
-                    QTimer::singleShot(800, switchCollections);
+                    QTimer::singleShot(1100, switchCollections);
                 });
             });
         });
     } else {
         setup();
         QTimer::singleShot(650, [] {
-            openPlate();
-            QTimer::singleShot(400, arrange);
+            showDocks();
+            obs_frontend_set_preview_program_mode(true);
+            QTimer::singleShot(750, arrange);
         });
     }
 }

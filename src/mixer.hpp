@@ -1,42 +1,43 @@
 #pragma once
 #include "stack.hpp"
 #include <QImage>
-#include <QObject>
-#include <QTimer>
+#include <functional>
 #include <obs.hpp>
 
 namespace plate {
-constexpr char outputId[] = "plate_output";
 QSize canvas();
 bool supported(obs_source_t *);
-bool outputActive();
 void registerOutput();
 bool storeGraphic(const Choice &, const QImage &);
 QImage graphicTile(const Choice &);
 QImage nameplate(const Choice &);
 
-class Mixer : public QObject {
-    QTimer completion;
+struct Routing {
+    int program = -1, preview = -1;
+    bool studio = false, busy = true;
+    bool operator==(const Routing &r) const {
+        return program == r.program && preview == r.preview && studio == r.studio && busy == r.busy;
+    }
+};
+
+class Mixer {
     QMap<QString, OBSSource> inputs;
-    OBSSource transition;
-    OBSScene preview, program;
-    bool watching = false;
-    OBSScene compose(const Layout &, const QStringList &, QStringList &missing);
+    OBSScene buses[2];
+    void compose(int, const Layout &, const QStringList &);
     OBSSource resolve(const Choice &);
+    void resolveInputs();
+    OBSSource scene(int index) const;
 
   public:
     Stack state;
-    QStringList missing;
-    Mixer();
-    ~Mixer() override;
+    QString error;
+    Routing route;
+    ~Mixer();
     void initialize();
-    void refresh();
-    void moveFrame(const QString &layer);
-    void watch(bool);
-    bool take(int duration);
-    bool busy() const { return completion.isActive(); }
-    obs_source_t *draft() const { return preview ? obs_scene_get_source(preview) : nullptr; }
-    obs_source_t *output() const { return transition; }
+    bool sync();
+    bool ready() const;
+    void setup();
+    bool stage(const std::function<void(Stack &)> &);
     const auto &choices() const { return inputs; }
 };
 } // namespace plate

@@ -19,6 +19,8 @@ int main() {
     s.preview[title.id] = {title.choices.first().id, true};
     s.preview[video.id] = {video.choices.first().id, true};
     s.take();
+    CHECK(s.fresh);
+    s.reset();
     s.presets.append(Preset{"Wide", s.memory()});
     s.preview[title.id].choice = title.choices.last().id;
     s.preview[video.id].box = {75, 28, 25, 44};
@@ -36,10 +38,14 @@ int main() {
     copy.reset();
     CHECK(copy.preview == s.program && copy.order() == s.programOrder);
     s.take();
+    CHECK(s.fresh);
+    s.reset();
     s.erase(video.id);
     CHECK(s.layers.size() == 2);
     s.preview[video.id].visible = false;
     s.take();
+    CHECK(s.fresh);
+    s.reset();
     s.erase(video.id);
     CHECK(s.layers.size() == 1 && s.presets.first().layout.isEmpty());
     CHECK(!s.load("{\"version\":2}"));

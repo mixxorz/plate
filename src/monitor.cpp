@@ -2,8 +2,8 @@
 #include <util/platform.h>
 namespace plate {
 namespace {
-constexpr int width = 576, height = 324, tileW = 144, tileH = 81, count = 8;
-constexpr int atlasW = width * 2, atlasH = height + tileH;
+constexpr int tileW = 144, tileH = 81, count = 8;
+constexpr int atlasW = tileW * count, atlasH = tileH;
 void cell(obs_source_t *src, int x, int y, int w, int h) {
     if (!src || obs_source_removed(src))
         return;
@@ -29,8 +29,6 @@ Monitor::~Monitor() {
 }
 void Monitor::update(const Mixer &m) {
     Feed next;
-    next.preview = m.draft();
-    next.program = m.output();
     for (const auto &l : m.state.layers)
         for (const auto &c : l.choices) {
             if (c.source.isEmpty())
@@ -55,15 +53,11 @@ void Monitor::read() {
     if (!gs_stagesurface_map(stage, &pixels, &stride))
         return;
     QImage atlas(pixels, atlasW, atlasH, stride, QImage::Format_RGBA8888);
-    auto a = atlas.copy(0, 0, width, height);
-    auto b = atlas.copy(width, 0, width, height);
     QMap<QString, QImage> tiles;
     for (int i = 0; i < keys.size(); ++i)
-        tiles[keys[i]] = atlas.copy(i * tileW, height, tileW, tileH);
+        tiles[keys[i]] = atlas.copy(i * tileW, 0, tileW, tileH);
     gs_stagesurface_unmap(stage);
     std::lock_guard guard(mutex);
-    pending.preview = a;
-    pending.program = b;
     pending.thumbnails.insert(tiles);
 }
 void Monitor::render() {
@@ -72,7 +66,7 @@ void Monitor::render() {
         staged = false;
     }
     const auto now = os_gettime_ns();
-    if (now - last < 100000000)
+    if (now - last < 200000000)
         return;
     last = now;
     Feed f;
@@ -80,7 +74,7 @@ void Monitor::render() {
         std::lock_guard guard(mutex);
         f = feed;
     }
-    if (!f.preview)
+    if (f.tiles.isEmpty())
         return;
     if (!target)
         target = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
@@ -96,14 +90,12 @@ void Monitor::render() {
     gs_clear(GS_CLEAR_COLOR, &bg, 0, 0);
     gs_blend_state_push();
     gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
-    cell(f.preview, 0, 0, width, height);
-    cell(f.program, width, 0, width, height);
     keys.clear();
     for (int i = 0; i < count && i < f.tiles.size(); ++i) {
         offset %= int(f.tiles.size());
         auto &t = f.tiles.at(offset++);
         keys.append(t.key);
-        cell(t.source, i * tileW, height, tileW, tileH);
+        cell(t.source, i * tileW, 0, tileW, tileH);
     }
     gs_blend_state_pop();
     gs_texrender_end(target);

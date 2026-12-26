@@ -1,43 +1,43 @@
 # Plate
 
-Plate is a native layer switcher for OBS Studio. Choose a shot on each row, check the combined picture in Preview, then **Cut** or **Fade** the stack to Program. OBS handles capture, compositing, audio and output.
+Plate adds two optional docks to OBS Studio. **Plate Layers** stages individual video, image and title choices. **Plate Layouts** recalls combinations of those layers. Use OBS Studio Mode to see Preview and Program and OBS’s own Transition, Cut or Fade controls to take the shot.
 
 This is a review build. Rehearse in a separate scene collection before using it on air.
 
 ## First production
 
-1. Keep one copy of each video input in an OBS scene, for example an inputs scene with a camera and a presentation feed. Keep an ordinary fallback scene. Plate never creates or switches your OBS scenes.
-2. Open **Tools → Plate**. In **Build**, add layers from background to foreground. New layers appear at the top and draw over lower rows. Select a layer name to edit it.
-3. **Source** links an existing OBS video input by UUID. **Image** imports a still. **Title** prepares a lower third. Each new graphic is a separate choice. Editing a title creates another choice, so the old one remains available.
-4. Arrange Preview and **Cut** to set your initial Plate Program while its output is inactive. Use **Back to OBS**. In a new, dedicated OBS scene add **Sources → + → Plate Program** at canvas size. Route audio independently in OBS, for example through a global input or one existing audio source on this scene.
-5. Select that scene in OBS when ready. Open Plate again and switch to **Live**. The status at the top indicates whether OBS has activated the Plate source. The Program monitor shows Plate's output before any additional OBS scene items, filters or transitions. It does not indicate whether OBS is streaming.
-6. Choose thumbnails or **Off** to stage changes. Green **PVW** and red **PGM** can mark the same choice with different framing. **Reset Preview** restores Program selection, geometry and order. **Cut** commits immediately. **Fade** uses the adjacent duration. Both controls lock during a fade. You can stage the next shot while it runs.
-7. **Back to OBS** stops monitor capture and leaves Plate Program running. Switch to your fallback scene in OBS to bypass Plate entirely. To uninstall, remove the Plate source from your dedicated scene, close OBS and remove the plugin files.
+1. Keep your regular scenes as a fallback. Put the inputs you want to reuse in an OBS scene. Route audio independently, for example through a single global OBS audio input. Audio exclusive to another scene will drop when OBS switches away from it.
+2. Enable **Studio Mode**. Open **Docks → Plate Layers** and **Docks → Plate Layouts**. Drag either dock into the OBS layout or float it. Opening a dock leaves the production untouched.
+3. In Plate Layers choose **Create Plate Scenes**. This adds two video-only scenes, Plate A and Plate B, to this collection and selects one in Preview. Leave their locked items intact. Keep all original inputs in OBS.
+4. Choose **Add Layer**. Click the layer name for **Add Existing Source**, **Import Image**, **New Lower Third** or **Edit Transform**. You can also right-click a choice. New layers appear above older layers. Reorder from the layer menu. Every imported still or new title is a separate choice, even when revising the current title.
+5. Click a thumbnail or **Off**. Plate selects the available staging scene in native Preview. Combine several changes before transitioning. Green marks Preview and red marks Program. A split border means the same choice is on both, possibly with different framing. Check the actual OBS picture before taking it.
+6. Use OBS’s native transition controls. Plate pauses editing during a transition. OBS can swap the previous shot back into Preview. The first Plate edit after a Take starts from the shot just taken, so held overlays carry forward. A normal OBS transition without a Plate edit takes whatever is in OBS Preview.
+7. Close either dock at any time. To bypass Plate, select and transition to a regular scene. Outside Studio Mode the docks disable staging. OBS’s regular scene list and shortcuts still switch Program in that mode. To uninstall, switch to a fallback scene, remove the Plate scenes, close OBS and remove the plugin files.
 
-Plate never issues mute, stream or record commands. Its output is video-only. Audio embedded in a visual input needs its own OBS route if you want to hear it. Keep only one active route for each signal.
+Plate never issues a Program switch, mute, stream or record command. Its scenes carry video only. Keep one active audio route per signal. OBS transitions, scene hotkeys, other plugins and external controllers remain under their own control.
 
 ## Layouts
 
-Save a layout in Build to capture visibility, selected choices and framing. Recall always targets Preview. A layer marked **Hold through layout changes** is excluded from new layouts and skipped on recall. Newly added layers absent from an older layout stay as staged. Use **Replace** to update a memory and **First** to move it to the front.
+Choose **Save Layout** to remember selection, visibility and framing. Click a layout to stage it. Right-click to replace, move to the top or remove it. **Hold Across Layouts** excludes a layer from new layouts and skips it during recall. Layers absent from a saved layout stay as staged. Order belongs to the layer stack.
 
-For a 16:9 production, create a background, camera and presentation layer. Save the following four layouts using the same two inputs. Add a held logo or lower third above them.
+For a 16:9 show, add a background, camera and presentation in that order. Save these four layouts using the same two inputs. Add a held logo or lower third above them.
 
 | Layout | Presentation | Camera |
 | --- | --- | --- |
 | Camera | Off | Full |
 | Overlay | Full, with upstream transparency | Full |
 | Presentation | Full | Off |
-| Split | Left 75% | Right square |
+| Split | Left 75% | Right Square |
 
-Drag on Preview to move the selected frame or drag its lower right corner to resize. X, Y, W and H use percentages of the canvas. **Fit** preserves the whole picture. **Crop** fills and center-crops it. **Full** resets the frame. Layer order belongs to the stack and is staged separately from layout recall.
+**Edit Transform** uses percentages of the canvas. The picture fits inside the frame by default. **Center crop to fill** preserves aspect ratio while clipping the edges.
 
 ## Boundaries and storage
 
-- A shared input remains live. External slides, camera changes, playback, filters and edits made in OBS source properties affect every use immediately. Plate changes only its own scene items. Do not delete or reconfigure a shared input on air. Missing or zero-size staged inputs block a Take. An existing source can still lose signal.
-- Use existing OBS inputs for video media. Plate does not provide playback transport, device setup, multi-scene nesting, direct-to-air overlay buttons, arbitrary crop edges or HDR monitor calibration. Avoid sources that feed Plate back into itself. Set canvas size before building.
-- The stack, layouts, Preview and Program are saved with the OBS scene collection. Back up the collection **and** the OBS configuration folder `plugin_config/plate/graphics`. Imported stills and rendered titles are immutable PNGs there. Removing a layer retains files on disk. The same collection shares one Plate Program across all uses of the source.
-- The mixer builds a private scene for Preview, hands the completed scene to a private OBS Fade transition and rebuilds Preview. It keeps child inputs showing via auxiliary views, without adding them to the main audio mix. Sources requiring main-view activation may need separate configuration.
-- The window samples a single 1152 × 405 texture at most ten times per second. It reads the previous sample on a later render callback, with two monitor images and up to eight rotating input thumbnails. Local graphics use cached alpha-trimmed thumbnails. These monitors can lag the actual OBS output.
+- External feeds stay live. Changes to playback, filters or OBS source properties affect every use immediately. The docks stage composition changes and locally imported graphics. Never remove or edit shared sources on air. OBS controls transitions and can take even an empty or missing source.
+- Use existing OBS inputs for video media. Playback transport, arbitrary crop edges, direct overlay transitions and nested scene choices are outside this version. Set canvas size first. Avoid sources that feed Plate back into itself.
+- The stack, layouts and both shots are saved with the OBS scene collection. Back up the collection and the OBS configuration folder `plugin_config/plate/graphics`. Imported stills and rendered titles are immutable PNGs there. Removing a layer retains files on disk. When upgrading from the earlier review, use a copy of your collection. Its Plate Program item represents side A. Retire that item after moving to the two dedicated scenes.
+- Each Plate scene renders its own private libobs scene. Inputs are shared by UUID and kept showing without routing child audio to the main mix. Devices that require main-view activation may need independent configuration. The docks check the actual transition graph, including private Studio Mode copies, before publishing changes to the off-air side. They cannot prevent unrelated callers from issuing competing OBS switches.
+- While Layers is visible, a single 1152 × 81 texture samples up to eight rotating input thumbnails at most five times per second. Local graphics use cached thumbnails. OBS alone draws the two full monitors.
 
 ## Install a review build
 
@@ -51,17 +51,17 @@ Download the appropriate artifact from a successful pull request workflow and un
 
 ## Development
 
-Use CMake 3.22+, C++17, Qt 6 Widgets, libobs and obs-frontend-api. On Debian 13 install `cmake g++ make qt6-base-dev libobs-dev obs-studio obs-plugins libgl1-mesa-dri xvfb xauth python3 fonts-dejavu-core`.
+Use CMake 3.22+, C++17, Qt 6 Widgets, libobs and obs-frontend-api. On Debian 13 install `cmake g++ make qt6-base-dev qt6-svg-plugins libobs-dev obs-studio obs-plugins libgl1-mesa-dri xvfb xauth python3 fonts-dejavu-core`.
 
 ```sh
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 cmake --install build --prefix build/dist
-xvfb-run -a -s '-screen 0 1640x1100x24' python3 tests/run.py
+xvfb-run -a -s '-screen 0 1920x1080x24' python3 tests/run.py
 ```
 
-The Linux rehearsal creates a temporary OBS home and prints its path. An optional PNG argument supplies a dark camera still in place of a flat test color. The separate test module drives the actual Tools action and Qt controls, samples raw OBS output and a dedicated synthetic audio input, saves screenshots, closes OBS and launches it again. Never install `plate-test` in a regular profile.
+The Linux rehearsal creates a temporary OBS home and prints its path. An optional PNG argument supplies a dark camera still in place of a flat test color. The separate test module drives the Docks menu actions, Qt controls and native transitions, samples raw OBS output and a dedicated synthetic audio input, saves screenshots, closes OBS and launches it again. Set `PLATE_SCENES=copy` for duplicate sources or `PLATE_SCENES=direct` for scene duplication and swap off. Never install `plate-test` in a regular profile.
 
 [CI](.github/workflows/build.yml) prepares the desktop SDK using the OBS plugin template. It builds against Qt 6.8.3, packages the production module and runs the rehearsal against official OBS 31.1.0 and 33.0.3 archives in disposable hosted runners. Check the workflow results for each revision.
 

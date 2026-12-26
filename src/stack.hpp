@@ -39,9 +39,13 @@ struct Stack {
     QList<Preset> presets;
     Layout preview, program;
     QStringList programOrder;
+    QString scenes[2];
+    int live = 1;
+    bool fresh = false;
     QStringList order() const;
     void take();
     void reset();
+    void restoreOrder(const QStringList &);
     Layout memory() const;
     void recall(const Layout &);
     void erase(const QString &layer);
