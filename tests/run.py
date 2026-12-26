@@ -157,25 +157,35 @@ if __name__ == "__main__":
             LIBGL_ALWAYS_SOFTWARE="1",
         )
 
+    os.environ["PLATE_SCENES"] = "references"
     home = Path(tempfile.mkdtemp(prefix="plate-"))
     print(home, flush=True)
     obs = Path(shutil.which("obs")).resolve()
     root, env = isolated(home)
     if len(sys.argv) > 1:
         shutil.copy2(sys.argv[1], home / "camera.png")
-    video = ["-f","lavfi","-i","color=0xc34832:size=1280x720:rate=25"]
-    if len(sys.argv)>1:
-        video = ["-loop","1","-framerate","25","-i",sys.argv[1]]
-    subprocess.run(["/usr/bin/ffmpeg","-loglevel","error",*video,"-f","lavfi","-i",
-        "aevalsrc=0|0.0625*sin(2*PI*500*t):s=48000","-vf","scale=1280:720","-t","5","-threads","2",
-        "-c:v","libx264","-qp","0","-preset","ultrafast","-pix_fmt","yuv420p","-c:a","pcm_s16le",home/"camera.mkv"],
-        check=True,env={k:v for k,v in env.items() if k!="LD_LIBRARY_PATH"})
+    # Lossless static frames isolate on-air changes. Embedded audio occupies
+    # only the right channel, independent house audio only the left.
+    video = ["-f", "lavfi", "-i", "color=0xc34832:size=1280x720:rate=25"]
+    if len(sys.argv) > 1:
+        video = ["-loop", "1", "-framerate", "25", "-i", sys.argv[1]]
+    subprocess.run(
+        [
+            "/usr/bin/ffmpeg", "-loglevel", "error", *video,
+            "-f", "lavfi", "-i", "aevalsrc=0|0.0625*sin(2*PI*500*t):s=48000",
+            "-vf", "scale=1280:720", "-t", "5", "-threads", "2",
+            "-c:v", "libx264", "-qp", "0", "-preset", "ultrafast",
+            "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", home / "camera.mkv",
+        ],
+        check=True,
+    )
     check(root, [obs], obs.parent.parent, env, home)
-    os.environ["PLATE_SCENES"]="direct"
-    target, isolated_env=isolated(home/"disabled")
-    isolated_env["PLATE_REHEARSAL"]=str(home)
-    run_obs(target,[obs],obs.parent.parent,isolated_env,home,"disabled")
-    os.environ["PLATE_SCENES"]="references"
+    for mode in ("direct", "copy"):
+        os.environ["PLATE_SCENES"] = mode
+        target, isolated_env = isolated(home / mode)
+        isolated_env["PLATE_REHEARSAL"] = str(home)
+        run_obs(target, [obs], obs.parent.parent, isolated_env, home, mode)
+    os.environ["PLATE_SCENES"] = "references"
 
     scene = Path("basic/scenes/Rehearsal.json")
     graphics = Path("plugin_config/plate/graphics")

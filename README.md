@@ -7,7 +7,7 @@ Review build. Rehearse with a separate scene collection before going on air.
 ## First production
 
 1. Choose a regular OBS scene as your fallback. Route audio separately, for example through a global OBS audio input. A mic confined to your old scene will stop when you switch away. Keep one route per signal.
-2. Enable **Studio Mode** with **Duplicate Scene** enabled. Leave **Duplicate Sources** off to share devices and keep one source identity. Open **Docks → Plate Layouts** and **Docks → Plate Layers**. You can close Scenes and Sources in the same menu. Plate leaves your dock arrangement alone.
+2. Enable **Studio Mode** with **Duplicate Scene** enabled. Leave **Duplicate Sources** off to share devices and keep one source identity. After changing this option, restart OBS so the saved settings match. Open **Docks → Plate Layouts** and **Docks → Plate Layers**. You can close Scenes and Sources in the same menu. Plate leaves your dock arrangement alone.
 3. Click **Set Up Plate** in Layers. Plate adds two ordinary scenes, selects one in Preview and manages the pair automatically. Their names appear above the monitors. Leave their contents and transition settings under Plate’s control.
 4. Choose **Add Layer**, then **⋮ → New Source**. Pick an installed video input, give it a name and set it up in OBS Properties. **Add Existing Source** reuses a source by UUID. New layers go on top.
 5. Click a shot to select its actual item in Preview. Drag the handles, Alt-drag (Option on Mac) to crop or use **Edit Transform**. The eye toggles visibility. Right-click a shot for its options. Prepare as many changes as needed.
@@ -52,7 +52,7 @@ cmake --install build --prefix build/dist
 xvfb-run -a -s '-screen 0 1920x1080x24' python3 tests/run.py
 ```
 
-The Linux rehearsal creates a temporary OBS home and prints its path. An optional PNG argument supplies a dark camera still in place of a flat test color. The separate test module drives the Docks menu actions, Qt controls and native transitions, samples raw OBS output and a dedicated synthetic audio input, checks the staged canvas tiles against delivered frames, saves screenshots, closes OBS and launches it again. Linux also tests a title and still in fresh configurations with and without the graphics directory. Linux uses real pointer events and an audio-bearing test clip, and checks refusal with duplication disabled. Set `PLATE_SCENES=copy` to exercise source duplication. Never install `plate-test` in a regular profile.
+The Linux rehearsal creates a temporary OBS home and prints its path. An optional PNG argument supplies a dark camera still in place of a flat test color. The separate test module drives the Docks menu actions, Qt controls and native transitions, samples raw OBS output and a dedicated synthetic audio input, checks the staged canvas tiles against delivered frames, saves screenshots, closes OBS and launches it again. Linux also tests a title and still in fresh configurations with and without the graphics directory. Linux uses real pointer events and an audio-bearing test clip, and checks refusal with scene duplication disabled or source duplication enabled. Never install `plate-test` in a regular profile.
 
 [CI](.github/workflows/build.yml) prepares the desktop SDK using the OBS plugin template. It builds against Qt 6.8.3, packages the production module and runs the rehearsal against official OBS 31.1.0 and 33.0.3 archives in disposable hosted runners. Check the workflow results for each revision.
 

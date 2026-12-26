@@ -22,6 +22,13 @@ int main() {
           !legacy.memory().contains(legacy.layers.at(1).id));
     Stack migrated;
     CHECK(migrated.load(legacy.save()) && migrated.memory() == legacy.memory());
+    Stack framing;
+    CHECK(framing.load(R"json({"version":2,"layers":[],"sceneA":"legacy","preview":{
+        "camera":["shot",true,75,25,25,50,true]}})json",
+                       {1280, 720}));
+    Frame square = framing.preview.value("camera").frame;
+    CHECK(framing.scenes[0].isEmpty() && square.x == 960 && square.y == 180 && square.width == 320 &&
+          square.height == 360 && square.clip && square.bounds == 3);
     title.choices = {{"First"}, {"Second"}};
     video.choices = {{"Input", uid()}};
     s.layers = {title, video};
@@ -36,7 +43,7 @@ int main() {
     s.presets.append(Preset{"Wide", s.memory()});
     s.preview[title.id].choice = title.choices.last().id;
     s.preview[video.id].frame = {75, 28, -.25f, .44f, 31, 5, 3, 0, 320, 320, true, 20, 15, 8, 23, 4, 3, 1};
-    s.preview[video.id].frame.clip = true;
+
     s.layers.swapItemsAt(0, 1);
     CHECK(s.programOrder != s.order());
     CHECK(!s.program[video.id].frame.clip);

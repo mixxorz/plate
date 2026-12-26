@@ -37,7 +37,8 @@ QString dir;
 QPointer<QWidget> window;
 QDockWidget *layers, *layouts;
 std::mutex frameLock;
-QImage latest, intermediate;
+QImage latest, intermediate, reference;
+int mismatch = 0;
 bool fading = false;
 int bestDistance = 256;
 std::atomic<int> frames{0}, sound{0}, doubled{0};
@@ -46,6 +47,8 @@ void video(void *, video_data *v) {
     QImage image(v->data[0], 320, 180, v->linesize[0], QImage::Format_RGBA8888);
     std::lock_guard guard(frameLock);
     latest = image.copy();
+    if (!reference.isNull() && reference != latest)
+        ++mismatch;
     // Inspect delivered frames rather than guessing presentation time from a GUI timer.
     // The top-left patch goes from dark (A) to pale green (B).
     if (fading) {
@@ -308,6 +311,7 @@ void take(bool fade = false) {
 template <class T> T *widget(QString name) {
     QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QApplication::processEvents();
+    QApplication::sendPostedEvents();
     for (auto *w : window->findChildren<T *>(name))
         if (w->isVisible())
             return w;
@@ -605,6 +609,8 @@ void fade() {
     before = sound;
     {
         std::lock_guard guard(frameLock);
+        require(!mismatch, "raw Program changed during native edits");
+        reference = {};
         fading = true;
     }
     take(true);
@@ -794,6 +800,10 @@ void editInput() {
 #endif
 void live() {
     a = sample("A");
+    {
+        std::lock_guard guard(frameLock);
+        reference = a;
+    }
 #ifdef __linux__
     action(3, "filters");
     auto *d = dialog<QMessageBox>();
@@ -911,6 +921,8 @@ void portable(QString mode) {
             take();
             QTimer::singleShot(1100, [capture] {
                 frame(1, "right");
+                // Selection handles are transient. Compare the same undecorated Preview on both launches.
+                drag(620, 340, 620, 340);
                 QTimer::singleShot(1000, capture);
             });
         });
@@ -922,12 +934,12 @@ void start() {
     video_scale_info vi{VIDEO_FORMAT_RGBA, 320, 180, VIDEO_RANGE_FULL, VIDEO_CS_709};
     obs_add_raw_video_callback(&vi, video, nullptr);
 #ifdef __linux__
-    if (qEnvironmentVariable("PLATE_SCENES") == "direct") {
+    if (qEnvironmentVariable("PLATE_SCENES") == "direct" || qEnvironmentVariable("PLATE_SCENES") == "copy") {
         showDocks();
         obs_frontend_set_preview_program_mode(true);
         QTimer::singleShot(1000, [] {
             auto *b = widget<QPushButton>("setup");
-            require(!b->isEnabled(), "guard scene duplication off");
+            require(!b->isEnabled(), "guard unsafe duplication settings");
             b->click();
             OBSSourceAutoRelease bank = obs_get_source_by_name("Plate A");
             require(!bank, "no unsafe setup");
@@ -951,20 +963,22 @@ void start() {
             require(tile(3, "Main camera")->accessibleName().contains("Program"), "tally restored");
             click("layout0");
             take();
-            layers->close();
-            layouts->close();
             QTimer::singleShot(1400, [] {
                 require(delta(sample("recalled"), QImage(dir + "/A.png")) < 4, "camera recalled");
-
-                obs_frontend_set_preview_program_mode(false);
-                OBSSourceAutoRelease bank = obs_get_source_by_name("Rehearsal");
-                obs_frontend_set_current_scene(bank);
-                QTimer::singleShot(1000, [] {
-                    require(sample("fallback").pixelColor(6, 6).green() < 10, "normal scene output");
-                    OBSSourceAutoRelease main = obs_get_source_by_name("Plate B");
-                    require(main, "Plate B scene");
-                    obs_frontend_set_current_scene(main);
-                    QTimer::singleShot(1100, switchCollections);
+                click("returnScene");
+                QTimer::singleShot(450, [] {
+                    require(delta(sample("before-fallback"), QImage(dir + "/A.png")) < 4,
+                            "fallback only staged");
+                    take();
+                    QTimer::singleShot(1200, [] {
+                        require(sample("fallback").pixelColor(6, 6).green() < 10, "normal scene output");
+                        click("setup");
+                        QTimer::singleShot(450, [] {
+                            click("layout0");
+                            take();
+                            QTimer::singleShot(1300, switchCollections);
+                        });
+                    });
                 });
             });
         });

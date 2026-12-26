@@ -8,6 +8,7 @@
 #include <graphics/matrix4.h>
 #include <obs-frontend-api.h>
 #include <obs-module.h>
+#include <util/config-file.h>
 
 namespace plate {
 namespace {
@@ -223,7 +224,7 @@ void Mixer::resolveInputs() {
                     next[c.id] = s.Get();
                     if (!qstrcmp(obs_source_get_unversioned_id(s), "image_source")) {
                         OBSDataAutoRelease d = obs_source_get_settings(s);
-                        if (!QFile::exists(obs_data_get_string(d, "file")))
+                        if (*obs_data_get_string(d, "file") && !QFile::exists(obs_data_get_string(d, "file")))
                             absent << c.name;
                     }
                     continue;
@@ -462,6 +463,23 @@ bool Mixer::sync() {
                     identify(named) != next.program ||
                     (next.program >= 0 && scene(next.program).Get() != named.Get());
     }
+    // Duplicate Sources breaks shared feed identity. OBS persists this option
+    // on shutdown, so also compare the actual private Program children.
+    if (next.duplicate) {
+#if LIBOBS_API_MAJOR_VER >= 31
+        auto *config = obs_frontend_get_user_config();
+#else
+        auto *config = obs_frontend_get_global_config();
+#endif
+        next.copies = config && config_get_bool(config, "BasicWindow", "EditPropertiesMode");
+        if (!next.busy && next.program >= 0) {
+            for (auto &it : items(out)) {
+                auto src = visuals.value(key(it));
+                if (src && obs_sceneitem_get_source(it) != src.Get())
+                    next.copies = true;
+            }
+        }
+    }
     bool entering = !route.studio && next.studio;
     bool changed = !(next == route);
     route = next;
@@ -471,7 +489,7 @@ bool Mixer::sync() {
             changed = true;
         }
         changed = read(out, state.program, false) || changed;
-        if (entering && route.duplicate && route.preview == route.program && ready()) {
+        if (entering && route.duplicate && !route.copies && route.preview == route.program && ready()) {
             following = true;
             if (!state.fresh) {
                 auto target = scene(1 - state.live);
@@ -479,7 +497,7 @@ bool Mixer::sync() {
                 route.preview = 1 - state.live;
             }
         }
-        if (state.fresh && route.duplicate && following && ready()) {
+        if (state.fresh && route.duplicate && !route.copies && following && ready()) {
             // Always carry all independent overlays forward. Wait until OBS
             // has finished swapping Preview before reconciling the other bank.
             state.reset();
@@ -504,8 +522,9 @@ bool Mixer::sync() {
     return changed;
 }
 bool Mixer::editable() const {
-    return route.studio && route.duplicate && !route.busy && route.preview == 1 - state.live &&
-           route.preview != route.program && ready() && !obs_source_active(scene(route.preview));
+    return route.studio && route.duplicate && !route.copies && !route.busy &&
+           route.preview == 1 - state.live && route.preview != route.program && ready() &&
+           !obs_source_active(scene(route.preview));
 }
 bool Mixer::canReturn() const {
     if (state.fallback.isEmpty())
@@ -524,7 +543,7 @@ void Mixer::leave() {
 }
 void Mixer::setup() {
     sync();
-    if (!route.duplicate || route.busy)
+    if (!route.duplicate || route.copies || route.busy)
         return;
     error.clear();
     OBSSourceAutoRelease previous = obs_frontend_get_current_scene();

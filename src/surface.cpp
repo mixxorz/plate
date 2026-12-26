@@ -68,7 +68,7 @@ QVBoxLayout *content(QScrollArea *scroll) {
         old->hide();
         old->deleteLater();
     }
-    scroll->setWidget(body);
+
     QTimer::singleShot(0, body, [=] {
         scroll->verticalScrollBar()->setValue(y);
         scroll->horizontalScrollBar()->setValue(x);
@@ -192,6 +192,7 @@ void Surface::updatePicture(const Thumbnail &tile) {
     if (size.isEmpty())
         return;
     QPixmap pix(size);
+    pix.fill(Qt::transparent);
     QPainter p(&pix);
     auto palette = tile.picture->palette();
     auto base = palette.color(QPalette::Base);
@@ -258,6 +259,8 @@ void Surface::draw() {
         info = "Waiting for a stable Program.";
     else if (!r.duplicate)
         info = "In Studio Mode options, enable Duplicate Scene before staging.";
+    else if (r.copies)
+        info = "Turn off Duplicate Sources in Studio Mode options and restart OBS before staging.";
     else if (!configured)
         info = "Set up two managed scenes in Preview. Keep audio on an independent OBS route.";
     else if (!enabled)
@@ -272,12 +275,14 @@ void Surface::draw() {
             hint = "Set up Plate Layers first.";
         else if (!r.studio)
             hint = "Enable Studio Mode.";
+        else if (!enabled)
+            hint = info;
         else if (!hasLayers)
             hint = "In Plate Layers, choose ⋮ → Include in Layouts on at least one layer.";
     }
     layouts.status->setText(hint);
     layouts.status->setVisible(!hint.isEmpty());
-    if ((!configured || !hasLayers || s.presets.isEmpty()) && unavailable.isEmpty()) {
+    if ((!configured || !enabled || !hasLayers || s.presets.isEmpty()) && unavailable.isEmpty()) {
         auto *open = new QPushButton("Show Plate Layers");
         list->addWidget(open);
         connect(open, &QPushButton::clicked, this, [this] {
@@ -290,7 +295,7 @@ void Surface::draw() {
     if ((!configured || !enabled) && unavailable.isEmpty()) {
         auto *create = new QPushButton(configured ? "Start Plate Preview" : "Set Up Plate");
         create->setObjectName("setup");
-        create->setEnabled(r.duplicate && !r.busy);
+        create->setEnabled(r.duplicate && !r.copies && !r.busy);
         rows->addWidget(create);
         connect(create, &QPushButton::clicked, this, [this] {
             if (mix) {
@@ -403,6 +408,7 @@ void Surface::draw() {
         }
         line->addStretch();
     }
+    layers.scroll->setWidget(rows->parentWidget());
     if (configured && !enabled) {
         for (auto *b : layers.scroll->widget()->findChildren<QAbstractButton *>())
             if (b->objectName() != "setup")
@@ -441,6 +447,7 @@ void Surface::draw() {
         list->addStretch();
         list->addWidget(back);
     }
+    layouts.scroll->setWidget(list->parentWidget());
 }
 void Surface::layerMenu(QString id, QPoint point, QString choice) {
     if (!mix)

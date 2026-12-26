@@ -14,10 +14,10 @@ QImage graphicTile(const Choice &);
 QImage nameplate(const Choice &);
 struct Routing {
     int program = -1, preview = -1;
-    bool studio = false, busy = true, duplicate = false;
+    bool studio = false, busy = true, duplicate = false, copies = false;
     bool operator==(const Routing &r) const {
         return program == r.program && preview == r.preview && studio == r.studio && busy == r.busy &&
-               duplicate == r.duplicate;
+               duplicate == r.duplicate && copies == r.copies;
     }
 };
 struct Placement {
