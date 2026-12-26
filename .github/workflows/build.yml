@@ -16,7 +16,7 @@ jobs:
           persist-credentials: false
       - run: |
           apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends g++ cmake make libobs-dev obs-studio obs-plugins qt6-base-dev qt6-svg-plugins libgl1-mesa-dri xvfb xauth python3 fonts-dejavu-core
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends g++ cmake make libobs-dev obs-studio obs-plugins qt6-base-dev qt6-svg-plugins libgl1-mesa-dri xvfb xauth xdotool ffmpeg python3 fonts-dejavu-core
       - run: |
           cmake -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 2

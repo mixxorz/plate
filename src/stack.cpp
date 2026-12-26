@@ -66,25 +66,69 @@ void Stack::erase(const QString &id) {
     programOrder.removeAll(id);
 }
 
+bool Frame::operator==(const Frame &o) const {
+    // OBS 31+ converts relative scene coordinates back to canvas pixels.
+    return qAbs(x - o.x) < .01 && qAbs(y - o.y) < .01 && qAbs(width - o.width) < .01 &&
+           qAbs(height - o.height) < .01 && qAbs(sx - o.sx) < .00001 && qAbs(sy - o.sy) < .00001 &&
+           qAbs(rotation - o.rotation) < .001 && align == o.align && bounds == o.bounds &&
+           anchor == o.anchor && clip == o.clip && left == o.left && right == o.right && top == o.top &&
+           bottom == o.bottom && filter == o.filter && blend == o.blend && method == o.method;
+}
+QJsonArray Frame::encode() const {
+    return {x,      y,    sx,   sy,  rotation, align,  bounds, anchor, width,
+            height, clip, left, top, right,    bottom, filter, blend,  method};
+}
+Frame Frame::decode(QJsonArray a) {
+    if (a.size() != 18)
+        return {};
+    auto f = [&](int i) { return float(qBound(-1000000., a.at(i).toDouble(), 1000000.)); };
+    auto n = [&](int i, int max) { return qBound(0, a.at(i).toInt(), max); };
+    return {f(0),
+            f(1),
+            f(2),
+            f(3),
+            f(4),
+            n(5, 15),
+            n(6, 6),
+            n(7, 15),
+            qMax(0.f, f(8)),
+            qMax(0.f, f(9)),
+            a.at(10).toBool(),
+            n(11, 1000000),
+            n(12, 1000000),
+            n(13, 1000000),
+            n(14, 1000000),
+            n(15, 5),
+            n(16, 6),
+            n(17, 1)};
+}
 static QJsonObject encode(const Layout &m) {
     QJsonObject o;
-    for (auto it = m.begin(); it != m.end(); ++it) {
-        auto &c = it.value();
-        auto b = c.box;
-        o[it.key()] = QJsonArray{c.choice, c.visible, b.x(), b.y(), b.width(), b.height(), c.fill};
-    }
+    for (auto it = m.begin(); it != m.end(); ++it)
+        o[it.key()] = QJsonArray{it->choice, it->visible, it->frame.encode()};
     return o;
 }
-static Layout decode(QJsonObject o) {
+static Layout decode(QJsonObject o, QSize size) {
     Layout m;
     for (auto it = o.begin(); it != o.end(); ++it) {
         auto a = it.value().toArray();
-        if (a.size() != 7)
+        if (a.size() != 3 && a.size() != 7)
             continue;
-        QRectF box(qBound(0., a[2].toDouble(), 98.), qBound(0., a[3].toDouble(), 98.), 1, 1);
-        box.setWidth(qBound(2., a[4].toDouble(), 100. - box.x()));
-        box.setHeight(qBound(2., a[5].toDouble(), 100. - box.y()));
-        m[it.key()] = {a[0].toString(), a[1].toBool(), box, a[6].toBool()};
+        Frame f;
+        if (a.size() == 7) {
+            // Versions 1 and 2 used a percentage box with centered fit or fill.
+            auto pixels = [&](int i, int length) {
+                return qBound(0., a.at(i).toDouble(), 100.) * length / 100.;
+            };
+            f.x = pixels(2, size.width());
+            f.y = pixels(3, size.height());
+            f.width = pixels(4, size.width());
+            f.height = pixels(5, size.height());
+            f.clip = a.at(6).toBool();
+            f.bounds = f.clip ? 3 : 2;
+        } else
+            f = Frame::decode(a.at(2).toArray());
+        m[it.key()] = {a.at(0).toString(), a.at(1).toBool(), f};
     }
     return m;
 }
@@ -97,13 +141,15 @@ QByteArray Stack::save() const {
                                        {"source", c.source},
                                        {"subtitle", c.subtitle},
                                        {"id", c.id},
-                                       {"title", c.title}});
+                                       {"title", c.title},
+                                       {"frame", c.frame.encode()}});
         rows.append(QJsonObject{
             {"name", l.name}, {"id", l.id}, {"choices", choices}, {"independent", l.independent}});
     }
     for (auto &p : presets)
         memories.append(QJsonObject{{"name", p.name}, {"layout", encode(p.layout)}});
-    return QJsonDocument(QJsonObject{{"version", 2},
+    return QJsonDocument(QJsonObject{{"version", 3},
+                                     {"fallback", fallback},
                                      {"sceneA", scenes[0]},
                                      {"sceneB", scenes[1]},
                                      {"live", live},
@@ -115,14 +161,19 @@ QByteArray Stack::save() const {
                                      {"order", QJsonArray::fromStringList(programOrder)}})
         .toJson(QJsonDocument::Compact);
 }
-bool Stack::load(const QByteArray &data) {
+bool Stack::load(const QByteArray &data, QSize size) {
     auto root = QJsonDocument::fromJson(data).object();
     int version = root["version"].toInt();
-    if ((version != 1 && version != 2) || !root["layers"].isArray())
+    if ((version != 1 && version != 2 && version != 3) || !root["layers"].isArray())
         return false;
     Stack s;
     s.scenes[0] = root["sceneA"].toString();
     s.scenes[1] = root["sceneB"].toString();
+    s.fallback = root["fallback"].toString();
+    if (version < 3) {
+        s.scenes[0].clear();
+        s.scenes[1].clear();
+    }
     s.live = root["live"].toInt() == 1 ? 1 : 0;
     s.fresh = root["fresh"].toBool();
     for (auto r : root["layers"].toArray()) {
@@ -139,16 +190,21 @@ bool Stack::load(const QByteArray &data) {
             if (QUuid(ch.id).isNull() || ch.id != QUuid(ch.id).toString(QUuid::WithoutBraces) ||
                 l.find(ch.id))
                 return false;
+            ch.frame = Frame::decode(c["frame"].toArray());
             l.choices << ch;
         }
         s.layers << l;
     }
     for (QJsonValue p : root["presets"].toArray())
-        s.presets.append(Preset{p["name"].toString(), decode(p["layout"].toObject())});
-    s.preview = decode(root["preview"].toObject());
-    s.program = decode(root["program"].toObject());
+        s.presets.append(Preset{p["name"].toString(), decode(p["layout"].toObject(), size)});
+    s.preview = decode(root["preview"].toObject(), size);
+    s.program = decode(root["program"].toObject(), size);
     for (auto id : root["order"].toArray())
         s.programOrder << id.toString();
+    if (version < 3)
+        for (auto &l : s.layers)
+            for (auto &c : l.choices)
+                c.frame = s.preview.value(l.id).frame;
     *this = s;
     return true;
 }

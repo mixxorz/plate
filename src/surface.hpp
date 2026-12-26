@@ -23,7 +23,7 @@ class Surface : public QObject {
     Frames cache;
     struct Thumbnail {
         QString key;
-        Cue cue;
+        QString choice;
         QLabel *picture;
     };
     QList<Thumbnail> thumbnails;
@@ -38,13 +38,14 @@ class Surface : public QObject {
     void stage(const std::function<void(Stack &)> &);
     void editLayer(QString, const std::function<void(Layer &, Cue &)> &);
     void ask(QString, QString, std::function<void(QString)>);
-    void layerMenu(QString, QPoint);
+    void layerMenu(QString, QPoint, QString choice = {});
     void presetMenu(int, QPoint);
     void addChoice(QString, Choice);
     void pickSource(QString);
     void pickImage(QString);
     void title(QString);
-    void geometry(QString);
+    void createSource(QString, QString, QString);
+    void sourceDialog(QString, QString);
 
   public:
     Surface();

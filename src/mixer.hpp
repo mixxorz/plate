@@ -1,32 +1,41 @@
 #pragma once
 #include "stack.hpp"
 #include <QImage>
+#include <QTransform>
 #include <functional>
 #include <obs.hpp>
-
 namespace plate {
 QSize canvas();
 bool supported(obs_source_t *);
-void registerOutput();
+bool supportedType(const char *);
+void registerVideo();
 bool storeGraphic(const Choice &, const QImage &);
 QImage graphicTile(const Choice &);
 QImage nameplate(const Choice &);
-
 struct Routing {
     int program = -1, preview = -1;
-    bool studio = false, busy = true;
+    bool studio = false, busy = true, duplicate = false;
     bool operator==(const Routing &r) const {
-        return program == r.program && preview == r.preview && studio == r.studio && busy == r.busy;
+        return program == r.program && preview == r.preview && studio == r.studio && busy == r.busy &&
+               duplicate == r.duplicate;
     }
 };
-
+struct Placement {
+    QTransform matrix;
+    QRectF pixels;
+};
 class Mixer {
-    QMap<QString, OBSSource> inputs;
-    OBSScene buses[2];
-    void compose(int, const Layout &, const QStringList &);
-    OBSSource resolve(const Choice &);
+    QMap<QString, OBSSource> inputs, visuals;
+    QList<OBSWeakSource> transitions;
+    bool following = false;
+    OBSSource scene(int) const;
+    int identify(obs_source_t *) const;
     void resolveInputs();
-    OBSSource scene(int index) const;
+    void write(int, const Layout &, const QStringList &);
+    bool read(obs_source_t *, Layout &, bool);
+    void watchTransitions();
+    static void starting(void *, calldata_t *);
+    void lock(int);
 
   public:
     Stack state;
@@ -36,8 +45,14 @@ class Mixer {
     void initialize();
     bool sync();
     bool ready() const;
+    bool editable() const;
+    bool canReturn() const;
+    void leave();
     void setup();
     bool stage(const std::function<void(Stack &)> &);
+    OBSSceneItem item(const QString &) const;
+    Placement placement(const QString &, QSize) const;
+    void select(const QString &);
     const auto &choices() const { return inputs; }
 };
 } // namespace plate

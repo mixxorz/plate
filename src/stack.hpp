@@ -1,18 +1,30 @@
 #pragma once
 
+#include <QJsonArray>
 #include <QList>
 #include <QMap>
-#include <QRectF>
+#include <QSize>
 #include <QString>
 #include <QUuid>
 
 namespace plate {
 inline QString uid() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
 
-// A choice is immutable. Revisions receive new IDs even if the label is unchanged.
+// Absolute OBS canvas coordinates. Keep enum values in the saved format.
+struct Frame {
+    float x = 0, y = 0, sx = 1, sy = 1, rotation = 0;
+    int align = 5, bounds = 0, anchor = 0;
+    float width = 0, height = 0;
+    bool clip = false;
+    int left = 0, top = 0, right = 0, bottom = 0, filter = 0, blend = 0, method = 0;
+    bool operator==(const Frame &) const;
+    QJsonArray encode() const;
+    static Frame decode(QJsonArray);
+};
 struct Choice {
     QString name, source, subtitle, id = uid();
     bool title = false;
+    Frame frame;
 };
 struct Layer {
     QString name, id = uid();
@@ -24,10 +36,9 @@ struct Layer {
 struct Cue {
     QString choice;
     bool visible = false;
-    QRectF box{0, 0, 100, 100};
-    bool fill = false;
+    Frame frame;
     bool operator==(const Cue &other) const {
-        return choice == other.choice && visible == other.visible && box == other.box && fill == other.fill;
+        return choice == other.choice && visible == other.visible && frame == other.frame;
     }
 };
 using Layout = QMap<QString, Cue>;
@@ -40,7 +51,7 @@ struct Stack {
     QList<Preset> presets;
     Layout preview, program;
     QStringList programOrder;
-    QString scenes[2];
+    QString scenes[2], fallback;
     int live = 1;
     bool fresh = false;
     QStringList order() const;
@@ -52,6 +63,6 @@ struct Stack {
     void recall(const Layout &);
     void erase(const QString &layer);
     QByteArray save() const;
-    bool load(const QByteArray &);
+    bool load(const QByteArray &, QSize canvas = {1920, 1080});
 };
 } // namespace plate
