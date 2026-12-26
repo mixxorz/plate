@@ -779,6 +779,7 @@ void continued() {
 
             obs->splitDockWidget(layers, transitions, Qt::Horizontal);
             obs->resizeDocks({mixer, layers, layouts, transitions}, {325, 720, 218, 230}, Qt::Horizontal);
+            obs->resizeDocks({layers}, {490}, Qt::Vertical);
         }
 #endif
         QTimer::singleShot(700, [] {

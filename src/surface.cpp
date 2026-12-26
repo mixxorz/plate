@@ -52,12 +52,13 @@ template <class Base> class TallyButton final : public Base {
         this->setToolTip(description);
     }
 };
-void caption(QHBoxLayout *row, const QString &text, int width) {
+QLabel *caption(QBoxLayout *layout, const QString &text, int width) {
     auto *name = new QLabel;
     name->setTextFormat(Qt::PlainText);
     name->setAttribute(Qt::WA_TransparentForMouseEvents);
     name->setText(name->fontMetrics().elidedText(text, Qt::ElideRight, width));
-    row->addWidget(name, 1);
+    layout->addWidget(name, 1);
+    return name;
 }
 QVBoxLayout *content(QScrollArea *scroll) {
     auto *body = new QWidget;
@@ -422,17 +423,17 @@ void Surface::draw() {
                 shots->add(btn);
             }
             btn->setAutoRaise(true);
-            btn->setFixedSize(193, 62);
-            auto *body = new QHBoxLayout(btn);
-            body->setContentsMargins(5, 4, 6, 4);
-            body->setSpacing(6);
+            auto *body = new QVBoxLayout(btn);
+            body->setContentsMargins(5, 4, 5, 4);
+            body->setSpacing(2);
             auto *picture = new QLabel;
             picture->setObjectName("canvas");
             picture->setFixedSize(96, 54);
             picture->setAlignment(Qt::AlignCenter);
             body->addWidget(picture);
             picture->setAttribute(Qt::WA_TransparentForMouseEvents);
-            caption(body, choice.name, 80);
+            caption(body, choice.name, picture->width())->setAlignment(Qt::AlignCenter);
+            btn->setFixedSize(body->sizeHint());
             thumbnails.append({key, choice.id, picture});
             updatePicture(thumbnails.last());
             line->addWidget(btn);
