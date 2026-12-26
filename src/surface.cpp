@@ -13,40 +13,49 @@
 #include <QScrollBar>
 #include <QToolButton>
 #include <obs-frontend-api.h>
+#include <type_traits>
 
 namespace plate {
 namespace {
-const QColor green(71, 192, 115), red(235, 80, 80);
-// Labels use the host font and palette. The same tally is used for shots and layouts.
-void caption(QAbstractButton *button, QBoxLayout *row, const QString &text, bool preview, bool program,
-             int labelWidth = 164) {
-    QString description = text;
-    auto *labels = new QVBoxLayout;
-    labels->setSpacing(1);
-    labels->setAlignment(Qt::AlignVCenter);
+// Paint over the native button so the host keeps its hover, focus and pressed states.
+template <class Base> class TallyButton final : public Base {
+    const bool preview, program;
+    void paintEvent(QPaintEvent *event) override {
+        Base::paintEvent(event);
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        QColor color = this->palette().color(QPalette::Text);
+        color.setAlpha(65);
+        if (program)
+            color = QColor(240, 75, 75);
+        else if (preview)
+            color = QColor(65, 203, 113);
+        qreal width = preview || program ? 2.5 : 1;
+        p.setPen(QPen(color, width));
+        p.drawRoundedRect(QRectF(this->rect()).adjusted(width / 2, width / 2, -width / 2, -width / 2), 4, 4);
+    }
+
+  public:
+    TallyButton(const QString &name, bool pvw, bool pgm) : preview(pvw), program(pgm) {
+        constexpr bool shot = std::is_same_v<Base, QToolButton>;
+        QStringList labels{name};
+        if (preview)
+            labels << (shot ? "Used in Preview" : "Matches Preview");
+        if (program)
+            labels << (shot ? "Used in Program" : "Matches Program");
+        if (shot)
+            labels << "Thumbnail shows staged framing";
+        auto description = labels.join(" · ");
+        this->setAccessibleName(description);
+        this->setToolTip(description);
+    }
+};
+void caption(QHBoxLayout *row, const QString &text, int width) {
     auto *name = new QLabel;
     name->setTextFormat(Qt::PlainText);
-    name->setText(name->fontMetrics().elidedText(text, Qt::ElideRight, labelWidth));
-    labels->addWidget(name);
-    if (preview || program) {
-        auto *tally = new QLabel;
-        QStringList marks;
-        if (preview) {
-            marks << "<span style='color:" + green.name() + "'>●</span> PVW";
-            description += " · Preview";
-        }
-        if (program) {
-            marks << "<span style='color:" + red.name() + "'>●</span> PGM";
-            description += " · Program";
-        }
-        tally->setText(marks.join("&nbsp; "));
-        labels->addWidget(tally);
-    }
-    button->setAccessibleName(description);
-    button->setToolTip(description);
-    row->addLayout(labels, 1);
-    for (auto *label : button->findChildren<QLabel *>())
-        label->setAttribute(Qt::WA_TransparentForMouseEvents);
+    name->setAttribute(Qt::WA_TransparentForMouseEvents);
+    name->setText(name->fontMetrics().elidedText(text, Qt::ElideRight, width));
+    row->addWidget(name, 1);
 }
 QVBoxLayout *content(QScrollArea *scroll) {
     auto *body = new QWidget;
@@ -88,12 +97,6 @@ Surface::Panel Surface::panel(const char *id, const char *name, QString add) {
     p.add = new QPushButton(add);
     bar->addWidget(p.add);
     bar->addStretch();
-    if (add == "Add Layer") {
-        auto *legend =
-            new QLabel("<span style='color:" + green.name() +
-                       "'>●</span> Preview &nbsp; <span style='color:" + red.name() + "'>●</span> Program");
-        bar->addWidget(legend);
-    }
     v->addLayout(bar);
     p.root->resize(add == "Add Layer" ? 580 : 220, 400);
     if (!obs_frontend_add_dock_by_id(id, name, p.root))
@@ -342,21 +345,21 @@ void Surface::draw() {
                 auto c = m->value(id);
                 return c.visible && c.choice == choice.id;
             };
-            auto *btn = new QToolButton;
+            auto *btn = new TallyButton<QToolButton>(choice.name, selected(preview), selected(program));
             btn->setObjectName(QString("shot%1_%2").arg(row).arg(choice.id));
-            auto font = btn->fontMetrics();
-            int labelWidth = qMax(95, font.horizontalAdvance("● PVW  ● PGM"));
+
             btn->setAutoRaise(true);
-            btn->setFixedSize(112 + labelWidth, qMax(60, 2 * font.height() + 10));
+            btn->setFixedSize(208, 62);
             auto *body = new QHBoxLayout(btn);
-            body->setContentsMargins(4, 3, 3, 3);
+            body->setContentsMargins(5, 4, 6, 4);
             body->setSpacing(6);
             auto *picture = new QLabel;
             picture->setObjectName("canvas");
             picture->setFixedSize(96, 54);
             picture->setAlignment(Qt::AlignCenter);
             body->addWidget(picture);
-            caption(btn, body, choice.name, selected(preview), selected(program), labelWidth);
+            picture->setAttribute(Qt::WA_TransparentForMouseEvents);
+            caption(body, choice.name, 95);
             thumbnails.append({key, cue, picture});
             updatePicture(thumbnails.last());
             line->addWidget(btn);
@@ -386,13 +389,13 @@ void Surface::draw() {
                     return false;
             return true;
         };
-        auto *btn = new QPushButton;
-        btn->setMinimumHeight(53);
+        auto *btn = new TallyButton<QPushButton>(preset.name, matches(preview), matches(program));
+        btn->setMinimumHeight(49);
         auto *body = new QHBoxLayout(btn);
         body->setContentsMargins(12, 3, 5, 3);
         btn->setObjectName("layout" + QString::number(i));
         btn->setEnabled(enabled && !active.isEmpty());
-        caption(btn, body, preset.name, matches(preview), matches(program));
+        caption(body, preset.name, 164);
         if (active.isEmpty())
             btn->setToolTip("None of this layout’s saved layers are included.");
         list->addWidget(btn);

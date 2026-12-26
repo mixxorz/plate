@@ -232,7 +232,7 @@ void showDocks() {
         obs->splitDockWidget(mixer, layouts, Qt::Horizontal);
         obs->splitDockWidget(layouts, layers, Qt::Horizontal);
         obs->resizeDocks({scenes, mixer, layers, layouts}, {175, 200, 585, 175}, Qt::Horizontal);
-        obs->resizeDocks({layers}, {395}, Qt::Vertical);
+        obs->resizeDocks({layers}, {405}, Qt::Vertical);
     }
 }
 void screenshot(QString name) {
@@ -362,7 +362,36 @@ QImage canvasTile(int row, QString name) {
     require(frame.width() * 9 == frame.height() * 16, "full canvas aspect");
     return frame.scaled(320, 180, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
 }
+QColor outline(QAbstractButton *button) {
+    auto image = button->grab().toImage();
+    return image.pixelColor(image.width() / 2, 1);
+}
+void checkMatches() {
+    click("layout0");
+    // Camera and Camera + slides now agree on every included layer.
+    action(2, "include");
+    for (auto key : {"layout0", "layout1"}) {
+        auto *button = widget<QPushButton>(key);
+        require(button->toolTip().contains("Matches Preview") &&
+                    button->accessibleName().contains("Matches Program"),
+                "all matching layouts report both buses");
+    }
+    action(2, "include");
+    require(!widget<QPushButton>("layout1")->accessibleName().contains("Matches"),
+            "re-included slides distinguish layouts");
+}
 void checkTiles() {
+    auto *camera = tile(3, "Main camera");
+    require(camera->accessibleName().contains("Used in Preview") &&
+                camera->toolTip().contains("Used in Program") && camera->toolTip().contains("staged framing"),
+            "full Program and square Preview share camera");
+    auto red = outline(camera), green = outline(tile(2, "Presentation"));
+    require(red.red() > red.green() + 80 && green.green() > green.red() + 70 &&
+                red == outline(widget<QPushButton>("layout0")) &&
+                green == outline(widget<QPushButton>("layout3")) &&
+                red != outline(widget<QPushButton>("layout1")) &&
+                green != outline(widget<QPushButton>("layout1")),
+            "Program takes precedence and both docks use the same outline colors");
     cameraTile = canvasTile(3, "Main camera");
     slideTile = canvasTile(2, "Presentation");
     auto title = canvasTile(1, "Maya Chen");
@@ -510,6 +539,7 @@ void live() {
     require(frames > 3, "raw output");
     a = sample("A");
     require(a.pixelColor(6, 6).green() < 165, "A camera pixel");
+    checkMatches();
     click("layout3");
     QTimer::singleShot(1200, [] {
         require(delta(a, sample("split-preview")) < 3, "split stays off air");
@@ -533,16 +563,22 @@ void live() {
             screenshot("Plate-Docks");
 #ifdef __linux__
             click("layer1");
-            QApplication::processEvents();
-            screenshot("Plate-Layer-Menu");
-            QApplication::activePopupWidget()->close();
 #endif
-            frame(3, "full");
-            require(delta(canvasTile(3, "Main camera"), a, {12, 16, 240, 116}) < 52,
-                    "full transform immediately updates the camera tile");
-            title("Ari Vega", "Product strategist", 1);
-            image("Midnight");
-            QTimer::singleShot(650, fade);
+            QTimer::singleShot(350, [] {
+#ifdef __linux__
+                auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+                require(menu && !menu->findChild<QAction *>("include")->isChecked(),
+                        "title independent by default");
+                screenshot("Plate-Layer-Menu");
+                menu->close();
+#endif
+                frame(3, "full");
+                require(delta(canvasTile(3, "Main camera"), a, {12, 16, 240, 116}) < 52,
+                        "full transform immediately updates the camera tile");
+                title("Ari Vega", "Product strategist", 1);
+                image("Midnight");
+                QTimer::singleShot(650, fade);
+            });
         });
     });
 }
