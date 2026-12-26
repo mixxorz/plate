@@ -21,7 +21,7 @@
 #include <obs-module.h>
 #include <obs.hpp>
 #include <util/platform.h>
-#include <vector>
+
 OBS_DECLARE_MODULE()
 namespace {
 QString dir;
@@ -213,11 +213,10 @@ QPushButton *tile(int row, QString text) {
     return nullptr;
 }
 template <class T> T *dialog() {
-    QApplication::processEvents();
     const auto dialogs = window->findChildren<T *>();
-    for (T *d : std::vector<T *>(dialogs.crbegin(), dialogs.crend()))
-        if (d->isVisible())
-            return d;
+    for (auto it = dialogs.crbegin(); it != dialogs.crend(); ++it)
+        if ((*it)->isVisible())
+            return *it;
     require(false, "dialog");
     return nullptr;
 }
@@ -230,8 +229,12 @@ void enter(QString id, QString name) {
 void image(QString name) {
     click("image");
     auto *d = dialog<QFileDialog>();
-    d->selectFile(dir + "/" + name + ".png");
+    d->setDirectory(dir);
+    auto *filename = d->findChild<QLineEdit *>("fileNameEdit");
+    require(filename, "file name field");
+    filename->setText(name + ".png");
     static_cast<QDialog *>(d)->accept();
+    require(tile(0, name), "image imported");
 }
 void title(QString name, QString detail) {
     click("title");
