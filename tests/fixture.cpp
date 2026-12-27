@@ -834,8 +834,8 @@ void wideView() {
         QTimer::singleShot(350, [] {
 #ifdef __linux__
             auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
-            require(menu && !menu->findChild<QAction *>("include")->isChecked(),
-                    "title independent by default");
+            require(menu && menu->findChild<QAction *>("include")->isChecked(),
+                    "title explicitly independent");
             screenshot("Plate-Layer-Menu");
             menu->close();
 #endif
@@ -926,7 +926,6 @@ void compareEdit() {
     QTimer::singleShot(450, [d] {
         screenshot("Plate-Transform");
         d->close();
-        action(0, "include");
         enter("saveLayout", "Edited");
         action(0, "geometry");
         auto *w = widget<QDoubleSpinBox>("rotation")->window();
@@ -1031,14 +1030,11 @@ void arrange() {
     click("setup");
     enter("addLayer", "Background");
     image("Midnight");
-    require(!widget<QPushButton>("saveLayout")->isEnabled(), "new layers start independent");
-    action(0, "include");
+    require(widget<QPushButton>("saveLayout")->isEnabled(), "new layers participate by default");
     enter("addLayer", "Camera");
     enter("source", "Main camera");
-    action(0, "include");
     enter("addLayer", "Slides");
     enter("source", "Presentation");
-    action(0, "include");
     click("visibility0");
     enter("saveLayout", "Camera");
     tile(0, "Presentation")->click();
@@ -1059,9 +1055,11 @@ void arrange() {
         action(row, "include");
     click("layout0");
     enter("addLayer", "Lower thirds");
+    action(0, "include");
     title("Jonas Ellis", "Design researcher");
     title("Maya Chen", "Creative director");
     enter("addLayer", "Brand");
+    action(0, "include");
     image("Field");
 
     QTimer::singleShot(900, [] {

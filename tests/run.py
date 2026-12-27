@@ -125,6 +125,7 @@ def check(root, cmd, cwd, env, data):
             dropped, *layers = layers
             assert dropped["name"] == "slides"
             assert dropped["choices"][0]["name"] == "slides.png"
+            assert not dropped["independent"]
         assert [row["name"] for row in layers] == [
             "Brand", "Lower thirds", "Camera", "Slides", "Background"
         ]

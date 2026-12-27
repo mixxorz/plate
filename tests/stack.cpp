@@ -12,7 +12,8 @@ using namespace plate;
 int main() {
     Stack s;
     Layer title{"Titles"}, video{"Video"};
-    CHECK(title.independent && video.independent);
+    CHECK(!title.independent && !video.independent);
+    title.independent = video.independent = true;
     Stack legacy;
     CHECK(legacy.load(R"json({"version":2,"layers":[
         {"id":"50caa712-96a4-47ef-ac7c-7e15f8914579","name":"Camera","independent":false},

@@ -470,17 +470,22 @@ void Surface::draw() {
     layers.status->setVisible(!info.isEmpty());
     QString hint = mix->warning;
     if (hint.isEmpty()) {
-        if (!configured)
-            hint = "Set up Plate Layers first.";
-        else if (!r.studio)
-            hint = "Enable Studio Mode.";
-        else if (!enabled)
-            hint = info;
+        if (!enabled)
+            hint = "Use Plate Layers to prepare Preview.";
+        else if (s.layers.isEmpty())
+            hint = "Add sources in Plate Layers, then save Preview as a layout.";
         else if (!hasLayers)
-            hint = "In Plate Layers, choose ⋮ → Include in Layouts on at least one layer.";
+            hint = "All layers are independent. Choose which ones layouts should recall.";
+        else if (s.presets.isEmpty())
+            hint = "Save Preview’s shots and framing. Click a saved layout to recall it in Preview.";
     }
     layouts.status->setText(hint);
     layouts.status->setVisible(!hint.isEmpty());
+    if (enabled && !hasLayers && !s.layers.isEmpty()) {
+        auto *choose = new QPushButton("Choose Layers…");
+        list->addWidget(choose);
+        connect(choose, &QPushButton::clicked, this, &Surface::chooseLayers);
+    }
     if (layers.root->visibleRegion().isEmpty() && unavailable.isEmpty()) {
         auto *open = new QPushButton("Show Layers");
         list->addWidget(open);
@@ -800,10 +805,10 @@ void Surface::layerMenu(QString id, QPoint point, QString choice) {
         }
         m->addSeparator();
     }
-    auto *include = action("include", "Include in Layouts",
+    auto *include = action("include", "Independent (hold across layouts)",
                            [=] { editLayer(id, [](Layer &l, Cue &) { l.independent = !l.independent; }); });
     include->setCheckable(true);
-    include->setChecked(!s.layers.at(i).independent);
+    include->setChecked(s.layers.at(i).independent);
     m->addSeparator();
     action("rename", "Rename…", [=, name = s.layers.at(i).name] {
         ask("Layer name", name, [=](QString n) { editLayer(id, [&](Layer &l, Cue &) { l.name = n; }); });
@@ -943,6 +948,39 @@ void Surface::pickSource(QString id) {
     connect(d, &QInputDialog::textValueSelected, this, [this, id, names](QString n) {
         if (names.contains(n))
             addChoice(id, {n, names.value(n)});
+    });
+    d->open();
+}
+void Surface::chooseLayers() {
+    if (!mix)
+        return;
+    auto *d = new QDialog(layouts.root);
+    editor = d;
+    d->setAttribute(Qt::WA_DeleteOnClose);
+    d->setWindowTitle("Layers to recall in layouts");
+    auto *v = new QVBoxLayout(d);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    buttons->button(QDialogButtonBox::Ok)->setEnabled(false);
+    for (const auto &l : mix->state.layers) {
+        auto *check = new QCheckBox(l.name);
+        check->setObjectName(l.id);
+        v->addWidget(check);
+        connect(check, &QCheckBox::toggled, d, [d, buttons] {
+            bool any = false;
+            for (auto *box : d->findChildren<QCheckBox *>())
+                any |= box->isChecked();
+            buttons->button(QDialogButtonBox::Ok)->setEnabled(any);
+        });
+    }
+    v->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, d, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, d, &QDialog::reject);
+    connect(d, &QDialog::accepted, this, [this, d] {
+        stage([&](Stack &s) {
+            for (auto &l : s.layers)
+                if (auto *check = d->findChild<QCheckBox *>(l.id); check && check->isChecked())
+                    l.independent = false;
+        });
     });
     d->open();
 }

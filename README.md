@@ -32,7 +32,7 @@ Enabling Plate reads the current items. If Preview is outside Plate or on the Pr
 
 ## Layouts and graphics
 
-Layers are independent by default. Check **⋮ → Include in Layouts** on each layer that layouts should control. **Save Layout** remembers the selected choice, visibility, position, scale, rotation, alignment, bounding box, crop, scaling filter and blend settings. Order belongs to the stack. Recall changes only saved layers still included. Several layouts may match at once. Right-click a layout to replace, move or remove it.
+New layers participate by default. Build a shot in Preview, choose **Save Layout** and name it. Click the layout to recall it in Preview, then use OBS Transition to take it. Check **⋮ → Independent (hold across layouts)** for overlays that should stay put. Existing collections retain their flags. If all layers are independent, use **Choose Layers** in Layouts to select the ones to recall. **Save Layout** remembers the selected choice, visibility, position, scale, rotation, alignment, bounding box, crop, scaling filter and blend settings. Order belongs to the stack. Recall changes only saved layers still included. Several layouts may match at once. Right-click a layout to replace, move or remove it.
 
 For a 1280 × 720 production, include the background, camera and slides. Leave branding and titles independent. Save a camera layout, a camera with transparent slides, and full-screen slides. For a split, place the slides at (0, 90) with size 960 × 540. Place the camera at (960, 200) in a 320 × 320 bounding box with **Scale to outer bounds** and **Crop to Bounding Box**. Save another layout. All four can use the same two inputs.
 
