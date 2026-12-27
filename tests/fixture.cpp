@@ -1069,13 +1069,15 @@ void arrange() {
     });
 }
 // Exercise the same main-window URL handoff on all packaged builds.
-void dropFile(const QString &path) {
+void dropFile(const QString &path, bool allowed = true) {
     QMimeData data;
     data.setUrls({QUrl::fromLocalFile(dir + "/" + path)});
     const QPoint pos(140, 160);
     QDragEnterEvent enter(pos, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
     QApplication::sendEvent(window, &enter);
-    require(enter.isAccepted(), "file drag accepted");
+    require(enter.isAccepted() == allowed, "file drag follows staging safety");
+    if (!allowed)
+        return;
     QDropEvent drop(pos, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
     QApplication::sendEvent(window, &drop);
 }
@@ -1133,6 +1135,28 @@ void checkDockSwap() {
     plateMode(false);
     require(!layers->isVisible(), "hidden dock stays hidden");
 }
+// OBS may add up to 960 ms of audio buffering in addition to decoder startup.
+// Verify Preview immediately, then wait for measured output before Fading again.
+void repeatMovieFade(int remaining) {
+    if (nativeBlocks <= 10 && remaining > 0) {
+        QTimer::singleShot(100, [remaining] { repeatMovieFade(remaining - 1); });
+        return;
+    }
+    require(nativeBlocks > 10, "MOV audible before second Fade");
+    int prior = nativeBlocks;
+    take(true, 250);
+    QTimer::singleShot(1200, [prior] {
+        require(nativeBlocks > prior + 15 && !doubled, "movie plays once across repeated Fade");
+        blog(LOG_INFO, "[rehearsal] MOV audible blocks %d before and %d after Fade", prior,
+             nativeBlocks.load() - prior);
+        click("layout0");
+        plateMode(false);
+        checkDockSwap();
+        showDocks();
+        // Compare still frames after the five-second clip has ended.
+        QTimer::singleShot(3200, dropStill);
+    });
+}
 void movieFade() {
     dropFile("Recording.mov");
     QTimer::singleShot(650, [] {
@@ -1143,21 +1167,10 @@ void movieFade() {
         take(true, 250);
         QTimer::singleShot(1300, [uuid] {
             auto next = previewItem("Recording.mov");
-            require(next && uuid == obs_source_get_uuid(obs_sceneitem_get_source(next)) && nativeBlocks > 10,
-                    "same audible MOV in next Preview");
+            require(next && uuid == obs_source_get_uuid(obs_sceneitem_get_source(next)),
+                    "same MOV source in next Preview");
             click("layout3");
-            int prior = nativeBlocks;
-            take(true, 250);
-            QTimer::singleShot(1200, [prior] {
-                require(nativeBlocks > prior + 15 && !doubled, "movie plays once across repeated Fade");
-                blog(LOG_INFO, "[rehearsal] MOV audible blocks %d before and %d after Fade", prior,
-                     nativeBlocks.load() - prior);
-                click("layout0");
-                plateMode(false);
-                checkDockSwap();
-                showDocks();
-                QTimer::singleShot(3200, dropStill);
-            });
+            repeatMovieFade(25);
         });
     });
 }
@@ -1373,6 +1386,7 @@ void start() {
         setup();
         QTimer::singleShot(650, [] {
             showDocks();
+            dropFile("slides.png", false);
             obs_frontend_set_preview_program_mode(true);
             QTimer::singleShot(750, arrange);
         });
