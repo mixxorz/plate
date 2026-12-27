@@ -57,6 +57,15 @@ template <class Base> class Tally final : public Base {
         this->setToolTip(description);
     }
 };
+QPushButton *optionsButton(const QString &name) {
+    auto *button = new QPushButton;
+    button->setProperty("themeID", "menuIconSmall"); // OBS 30
+    button->setProperty("class", "icon-dots-vert");
+    button->setFixedWidth(28);
+    button->setAccessibleName(name + " options");
+    button->setToolTip(button->accessibleName());
+    return button;
+}
 QLabel *caption(QBoxLayout *layout, const QString &text, int width) {
     auto *name = new QLabel;
     name->setTextFormat(Qt::PlainText);
@@ -333,7 +342,8 @@ void Surface::poll() {
         monitor.reset();
         return;
     }
-    if (changed || configured != mix->ready() || canvas() != videoSize)
+    if (changed || narrow != (layers.root->width() < 360) || configured != mix->ready() ||
+        canvas() != videoSize)
         draw();
     if (layers.root->isVisible()) {
         if (!monitor) {
@@ -425,6 +435,7 @@ void Surface::draw() {
     if (!layers.root || !layouts.root || !mix)
         return;
     configured = mix->ready();
+    narrow = layers.root->width() < 360;
     videoSize = canvas();
     thumbnails.clear();
     auto *rows = content(layers.scroll), *list = content(layouts.scroll);
@@ -468,7 +479,7 @@ void Surface::draw() {
     else if (!mix->nativeWarning.isEmpty())
         info = mix->nativeWarning;
     else if (s.layers.isEmpty())
-        info = "Drop an image or video here. For other inputs, add a layer and choose ⋮ → New Source.";
+        info = "Drop an image or video here, or choose Add Layer → Add Source.";
     layers.status->setText(info);
     layers.status->setVisible(!info.isEmpty());
     QString hint = mix->warning;
@@ -553,7 +564,10 @@ void Surface::draw() {
         const auto cue = draft.value(id);
         auto *line = new QHBoxLayout;
         line->setSpacing(4);
-        rows->addLayout(line);
+        auto *group = new QVBoxLayout;
+        group->setSpacing(2);
+        group->addLayout(line);
+        rows->addLayout(group);
         auto *toggle = new QToolButton;
         toggle->setObjectName("disclosure" + QString::number(row));
         toggle->setAutoRaise(true);
@@ -601,13 +615,8 @@ void Surface::draw() {
             order->add(name);
         }
         line->addWidget(name);
-        auto *options = new QPushButton;
+        auto *options = l.choices.isEmpty() ? new QPushButton("Add Source…") : optionsButton(l.name);
         options->setObjectName("layer" + QString::number(row));
-        options->setProperty("themeID", "menuIconSmall"); // OBS 30
-        options->setProperty("class", "icon-dots-vert");
-        options->setFixedWidth(28);
-        options->setAccessibleName(l.name + " options");
-        options->setToolTip(options->accessibleName());
         line->addWidget(options);
         connect(options, &QPushButton::clicked, this,
                 [=] { layerMenu(id, options->mapToGlobal(options->rect().bottomLeft())); });
@@ -634,6 +643,12 @@ void Surface::draw() {
                 summary(onAir);
             line->addStretch();
             continue;
+        }
+        if (narrow && !l.choices.isEmpty()) {
+            line->addStretch();
+            line = new QHBoxLayout;
+            line->setSpacing(4);
+            group->addLayout(line);
         }
         Reorder *shots = nullptr;
         if (enabled && l.choices.size() > 1)
@@ -666,7 +681,7 @@ void Surface::draw() {
                     btn->setToolTip(btn->toolTip() + " · Media audio follows this tile on Program");
             }
             if (shots) {
-                btn->setToolTip(btn->toolTip() + " · Drag to reorder shots");
+                btn->setToolTip(btn->toolTip() + " · Drag to reorder tiles");
                 shots->add(btn);
             }
             btn->setAutoRaise(true);
@@ -720,6 +735,10 @@ void Surface::draw() {
         btn->setObjectName("layout" + QString::number(i));
         btn->setEnabled(enabled && !active.isEmpty());
         caption(body, preset.name, 164)->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        auto *options = optionsButton(preset.name);
+        body->addWidget(options);
+        connect(options, &QPushButton::clicked, this,
+                [=] { presetMenu(i, options->mapToGlobal(options->rect().bottomLeft())); });
         if (active.isEmpty())
             btn->setToolTip("None of this layout’s saved layers are included.");
         list->addWidget(btn);
@@ -813,8 +832,8 @@ void Surface::layerMenu(QString id, QPoint point, QString choice) {
         bool used = s.program.value(id).visible && s.program.value(id).choice == choice;
         for (auto &p : s.presets)
             used |= p.layout.value(id) == choice;
-        auto *remove = action("removeChoice", "Remove Tile", [=] {
-            stage([&](Stack &stack) {
+        auto *remove = action("removeChoice", "Remove Tile…", [=, label = ch->name] {
+            confirmRemoval("Remove tile “" + label + "” from this layer?", [=](Stack &stack) {
                 for (auto &l : stack.layers)
                     if (l.id == id) {
                         if (stack.program.value(id).visible && stack.program.value(id).choice == choice)
@@ -849,9 +868,12 @@ void Surface::layerMenu(QString id, QPoint point, QString choice) {
     };
     action("up", "Move Up", [=] { move(-1); })->setEnabled(i > 0);
     action("down", "Move Down", [=] { move(1); })->setEnabled(i + 1 < s.layers.size());
-    action("remove", "Remove Layer", [=] {
-        stage([&](Stack &s) { s.erase(id); });
-    })->setEnabled(!s.program.value(id).visible);
+    action("remove", s.program.value(id).visible ? "Remove Layer (on Program)" : "Remove Layer…",
+           [=, label = s.layers.at(i).name] {
+               confirmRemoval("Remove layer “" + label + "” and its tiles from all layouts?",
+                              [=](Stack &s) { s.erase(id); });
+           })
+        ->setEnabled(!s.program.value(id).visible);
     m->popup(point);
 }
 void Surface::presetMenu(int i, QPoint point) {
@@ -870,7 +892,11 @@ void Surface::presetMenu(int i, QPoint point) {
     m->addAction("Move Down", this, [=] {
          stage([&](Stack &s) { s.presets.move(i, i + 1); });
      })->setEnabled(i + 1 < mix->state.presets.size());
-    m->addAction("Remove Layout", this, [=] { stage([&](Stack &s) { s.presets.removeAt(i); }); });
+    m->addAction("Remove Layout…", this, [=] {
+        confirmRemoval("Remove layout “" + mix->state.presets.at(i).name +
+                           "”? Its tiles will stay in Layers.",
+                       [=](Stack &s) { s.presets.removeAt(i); });
+    });
     m->popup(point);
 }
 void Surface::createSource(QString id, QString type, QString label) {
@@ -900,6 +926,7 @@ void Surface::createSource(QString id, QString type, QString label) {
             return;
         }
         Choice choice{n, obs_source_get_uuid(src)};
+        choice.mediaAudio = type == "ffmpeg_source";
         addChoice(id, choice);
         if (mix->item(choice.id))
             obs_frontend_open_source_properties(src);
@@ -927,6 +954,19 @@ void Surface::sourceDialog(QString key, QString action) {
             obs_frontend_open_source_interaction(src);
     });
     warning->open();
+}
+void Surface::confirmRemoval(QString question, std::function<void(Stack &)> remove) {
+    auto *d = new QMessageBox(QMessageBox::Question, "Plate", question,
+                              QMessageBox::Yes | QMessageBox::Cancel, layers.root);
+    d->setTextFormat(Qt::PlainText);
+    d->setDefaultButton(QMessageBox::Cancel);
+    d->setAttribute(Qt::WA_DeleteOnClose);
+    editor = d;
+    connect(d, &QMessageBox::finished, this, [this, remove](int answer) {
+        if (answer == QMessageBox::Yes)
+            stage(remove);
+    });
+    d->open();
 }
 void Surface::ask(QString title, QString value, std::function<void(QString)> done) {
     auto *d = new QInputDialog(layers.root);
@@ -989,7 +1029,7 @@ void Surface::pickSource(QString id) {
     editor = d;
     d->setAttribute(Qt::WA_DeleteOnClose);
     d->setWindowTitle("Reuse OBS input");
-    d->setLabelText("Existing video source (audio stays in OBS)");
+    d->setLabelText("Reuse video only. Route audio separately in OBS.");
     d->setComboBoxItems(names.keys());
     connect(d, &QInputDialog::textValueSelected, this, [this, id, names](QString n) {
         if (names.contains(n))

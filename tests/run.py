@@ -130,6 +130,10 @@ def check(root, cmd, cwd, env, data):
                 movie, *layers = layers
                 assert movie["choices"][0]["mediaAudio"]
                 assert movie["choices"][0]["name"] == "Recording.mov"
+                recording, = [s for s in saved["sources"] if s["name"] == "Recording.mov"]
+                full, inset = movie["choices"]
+                assert full["source"] == inset["source"] == recording["uuid"]
+                assert full["frame"] != inset["frame"]
         assert [row["name"] for row in layers] == [
             "Brand", "Lower thirds", "Camera", "Slides", "Background"
         ]

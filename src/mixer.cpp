@@ -504,6 +504,15 @@ bool Mixer::read(obs_source_t *s, Bus &layout, bool draft) {
                 continue;
             }
             if (draft) {
+                // OBS preloads local media without presenting it until activation.
+                // Cue the first frame only. Active playback and monitored audio
+                // must never have their timing reset by a Preview edit.
+                auto *src = obs_sceneitem_get_source(i);
+                if (c.mediaAudio && obs_sceneitem_visible(i) && !obs_source_active(src) &&
+                    !obs_source_get_width(src) &&
+                    obs_source_get_monitoring_type(src) == OBS_MONITORING_TYPE_NONE &&
+                    obs_source_media_get_state(src) == OBS_MEDIA_STATE_NONE)
+                    obs_source_show_preloaded_video(src);
                 c.pending = false;
                 auto frame = capture(i);
                 changed |= !(frame == c.frame);

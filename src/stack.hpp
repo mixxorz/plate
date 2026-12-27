@@ -34,7 +34,7 @@ struct Choice {
 struct Layer {
     QString name, id = uid();
     QList<Choice> choices;
-    // Keep the persisted flag in its original sense. Only new layers default to independent.
+    // Keep the persisted flag in its original sense. New layers participate in layouts.
     bool independent = false;
     bool collapsed = false;
     const Choice *find(const QString &key) const;

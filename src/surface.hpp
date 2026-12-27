@@ -43,7 +43,7 @@ class Surface : public QObject {
     QSize videoSize;
     QPointer<QWidget> editor;
     QString message;
-    bool configured = false, refresh = false;
+    bool configured = false, refresh = false, narrow = false;
     void dropFiles(const QStringList &, const QPoint &);
     void chooseLayers();
     Panel panel(QString);
@@ -53,6 +53,7 @@ class Surface : public QObject {
     void updatePicture(const Thumbnail &);
     void stage(const std::function<void(Stack &)> &);
     void editLayer(QString, const std::function<void(Layer &, Cue &)> &);
+    void confirmRemoval(QString, std::function<void(Stack &)>);
     void ask(QString, QString, std::function<void(QString)>);
     void layerMenu(QString, QPoint, QString choice = {});
     void presetMenu(int, QPoint);

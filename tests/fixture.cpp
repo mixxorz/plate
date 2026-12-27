@@ -848,8 +848,15 @@ void wideView() {
             menu->close();
 #endif
             tile(3, "Main camera")->click();
+            frame(3, "right");
+            for (auto id : {"layout0", "layout1"}) {
+                click("layout3");
+                click(id);
+                require(tile(3, "Main camera")->toolTip().contains("Used in Preview") &&
+                            delta(canvasTile(3, "Main camera"), cameraTile, {8, 18, 205, 118}) < 5,
+                        "both saved layouts follow the edited camera tile");
+            }
             frame(3, "full");
-            click("layout3");
             click("layout0");
             require(delta(canvasTile(3, "Main camera"), a, {12, 16, 240, 116}) < 52,
                     "full transform immediately updates the camera tile");
@@ -954,6 +961,7 @@ void compareEdit() {
                 "layout recall keeps the tile's most recent native transform");
         require(delta(a, sample("after-drag")) == 0, "native gestures off Program");
         action(0, "remove");
+        dialog<QMessageBox>()->button(QMessageBox::Yes)->click();
         auto *l = widget<QPushButton>("layout4");
         QMetaObject::invokeMethod(l, "customContextMenuRequested", Qt::DirectConnection,
                                   Q_ARG(QPoint, QPoint()));
@@ -961,6 +969,7 @@ void compareEdit() {
         require(m, "layout menu");
         m->hide();
         m->actions().last()->trigger();
+        dialog<QMessageBox>()->button(QMessageBox::Yes)->click();
         continued();
     });
 }
@@ -1174,13 +1183,18 @@ void movieFade() {
     QTimer::singleShot(650, [] {
         auto movie = previewItem("Recording.mov");
         require(movie && widget<QPushButton>("addLayer")->isEnabled(), "native MOV staged");
-        auto uuid = QString(obs_source_get_uuid(obs_sceneitem_get_source(movie)));
+        auto *src = obs_sceneitem_get_source(movie);
+        require(obs_source_get_width(src) && !obs_source_active(src) && !mediaLeak,
+                "inactive MOV shows a frame without playing audio");
+        auto uuid = QString(obs_source_get_uuid(src));
         expectMovie = true;
         take(true, 250);
         QTimer::singleShot(1300, [uuid] {
             auto next = previewItem("Recording.mov");
             require(next && uuid == obs_source_get_uuid(obs_sceneitem_get_source(next)),
                     "same MOV source in next Preview");
+            duplicate(0, "Inset movie");
+            frame(0, "right");
             click("layout3");
             repeatMovieFade(25);
         });
