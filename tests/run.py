@@ -11,7 +11,10 @@ import tempfile
 
 def prepare(root):
     root.mkdir(parents=True)
+    write_profile(root)
 
+
+def write_profile(root):
     def put(file, value):
         dest = root / file
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -160,7 +163,7 @@ def check(root, cmd, cwd, env, data):
         assert all(isinstance(tile, str) for p in stack["presets"] for tile in p["layout"].values())
 
     # Start the audio rehearsal in an empty disposable collection.
-    prepare(root)
+    write_profile(root)
     env.pop("PLATE_RESTART")
     run_obs(root, cmd, cwd, dict(env, PLATE_AUDIO="1"), data, "audio")
     saved = json.loads((root / "basic/scenes/Rehearsal.json").read_text())
