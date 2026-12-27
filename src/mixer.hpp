@@ -27,6 +27,7 @@ struct Placement {
 };
 class Mixer {
     QMap<QString, OBSSource> inputs, visuals;
+    OBSSceneAutoRelease importedFrames;
     QList<OBSWeakSource> transitions;
     QMap<QString, QString> programInputs;
     QList<OBSSceneItem> temporaryLocks;

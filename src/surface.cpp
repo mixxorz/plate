@@ -736,12 +736,21 @@ void Surface::draw() {
         btn->setEnabled(enabled && !active.isEmpty());
         caption(body, preset.name, 164)->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         auto *options = optionsButton(preset.name);
-        body->addWidget(options);
+        if (active.isEmpty()) {
+            // A layout may outlive its last layer. Keep management accessible.
+            auto *row = new QHBoxLayout;
+            row->addWidget(btn, 1);
+            row->addWidget(options);
+            options->setEnabled(enabled);
+            list->addLayout(row);
+        } else {
+            list->addWidget(btn);
+            body->addWidget(options);
+        }
         connect(options, &QPushButton::clicked, this,
                 [=] { presetMenu(i, options->mapToGlobal(options->rect().bottomLeft())); });
         if (active.isEmpty())
             btn->setToolTip("None of this layout’s saved layers are included.");
-        list->addWidget(btn);
         connect(btn, &QPushButton::clicked, this,
                 [this, m = preset.layout] { stage([&](Stack &s) { s.recall(m); }); });
         btn->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -880,8 +889,9 @@ void Surface::presetMenu(int i, QPoint point) {
     auto *m = new QMenu(layouts.root);
     m->setAttribute(Qt::WA_DeleteOnClose);
     editor = m;
-    m->addAction("Update from Preview", this,
-                 [=] { stage([&](Stack &s) { s.presets[i].layout = s.memory(); }); });
+    m->addAction("Update from Preview", this, [=] {
+         stage([&](Stack &s) { s.presets[i].layout = s.memory(); });
+     })->setEnabled(!mix->state.memory().isEmpty());
     m->addAction("Rename Layout…", this, [=] {
         ask("Layout name", mix->state.presets.at(i).name,
             [=](QString n) { stage([&](Stack &s) { s.presets[i].name = n; }); });

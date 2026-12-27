@@ -331,6 +331,21 @@ void Mixer::initialize() {
                 }
         }
     resolveInputs(false);
+    // Until the first edit, migrated tiles have no item on either bus.
+    // Let OBS measure them without adding anything to the user's scenes.
+    for (const auto &layer : state.layers)
+        for (const auto &tile : layer.choices) {
+            auto source = visuals.value(tile.id);
+            if (!tile.pending || !source)
+                continue;
+            if (!importedFrames)
+                importedFrames = obs_scene_create_private("Plate framing");
+            if (auto *i = obs_scene_add(importedFrames, source)) {
+                OBSDataAutoRelease data = obs_sceneitem_get_private_settings(i);
+                obs_data_set_string(data, "plate_choice", tile.id.toUtf8());
+                apply(i, tile.frame);
+            }
+        }
     resuming = true;
     if (!warning.isEmpty())
         blog(LOG_WARNING, "[Plate] %s", qPrintable(warning));
@@ -387,6 +402,7 @@ void Mixer::write(int index, const Bus &layout, const QStringList &order, bool r
             reorder |= created;
         }
     }
+    importedFrames = nullptr;
     for (auto &i : existing)
         obs_sceneitem_remove(i);
     if (reorder && !arrange(target, managed))
@@ -510,9 +526,11 @@ bool Mixer::read(obs_source_t *s, Bus &layout, bool draft) {
                 auto *src = obs_sceneitem_get_source(i);
                 if (c.mediaAudio && obs_sceneitem_visible(i) && !obs_source_active(src) &&
                     !obs_source_get_width(src) &&
-                    obs_source_get_monitoring_type(src) == OBS_MONITORING_TYPE_NONE &&
-                    obs_source_media_get_state(src) == OBS_MEDIA_STATE_NONE)
-                    obs_source_show_preloaded_video(src);
+                    obs_source_get_monitoring_type(src) == OBS_MONITORING_TYPE_NONE) {
+                    auto playback = obs_source_media_get_state(src);
+                    if (playback == OBS_MEDIA_STATE_NONE || playback == OBS_MEDIA_STATE_ENDED)
+                        obs_source_show_preloaded_video(src);
+                }
                 c.pending = false;
                 auto frame = capture(i);
                 changed |= !(frame == c.frame);
@@ -569,6 +587,13 @@ void Mixer::select(const QString &id) {
 }
 Placement Mixer::placement(const QString &id, QSize size) const {
     auto i = item(id);
+    if (!i && importedFrames)
+        for (auto &pending : items(obs_scene_get_source(importedFrames)))
+            if (key(pending) == id) {
+                i = pending;
+                obs_sceneitem_force_update_transform(i);
+                break;
+            }
     if (!i)
         return {};
     matrix4 m;
