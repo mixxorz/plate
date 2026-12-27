@@ -4,6 +4,7 @@
 #include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QDockWidget>
+#include <QDropEvent>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QImageReader>
@@ -12,10 +13,12 @@
 #include <QMainWindow>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QPainter>
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QToolButton>
+#include <QToolTip>
 #include <obs-frontend-api.h>
 #include <type_traits>
 
@@ -90,6 +93,7 @@ Surface::Panel Surface::panel(QString add) {
     Panel p{};
     p.root = new QWidget;
     p.root->setAutoFillBackground(true);
+    p.root->setAcceptDrops(true);
     p.root->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
     auto *v = new QVBoxLayout(p.root);
     v->setSizeConstraint(QLayout::SetNoConstraint);
@@ -156,6 +160,48 @@ Surface::Surface() {
 // Do not take ownership of OBS's scene list or source model. They must
 // remain connected to the canvas and retain their original QObject parents.
 bool Surface::eventFilter(QObject *object, QEvent *event) {
+    if (mix && (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove ||
+                event->type() == QEvent::Drop)) {
+        auto *drop = static_cast<QDropEvent *>(event);
+        const auto urls = drop->mimeData()->urls();
+        if (urls.isEmpty())
+            return false;
+        const auto pos = static_cast<QWidget *>(object)->mapToGlobal(drop->position().toPoint());
+        QStringList paths;
+        for (const auto &url : urls) {
+            auto path = url.toLocalFile();
+            auto suffix = QFileInfo(path).suffix().toLower();
+            static const QStringList images{"png", "jpeg", "jpg", "gif", "webp", "bmp"};
+            if (images.contains(suffix))
+                paths << path;
+        }
+        // OBS normally adds dropped files straight to the current scene,
+        // which can be live. Never fall through outside an editable Preview.
+        if (event->type() == QEvent::Drop)
+            refresh |= mix->sync();
+        if (!mix->editable() || !unavailable.isEmpty() || (!paths.isEmpty() && paths.size() != urls.size())) {
+            if (event->type() != QEvent::DragMove)
+                QToolTip::showText(
+                    pos,
+                    mix->editable()
+                        ? "Drop images separately from other files."
+                        : "Set up an editable Studio Mode Preview in Plate Layers before dropping files.",
+                    layers.root);
+            drop->ignore();
+            return true;
+        }
+        if (paths.isEmpty())
+            return false; // Native OBS media handling keeps the input's audio.
+        if (!(drop->possibleActions() & Qt::CopyAction)) {
+            drop->ignore();
+            return true;
+        }
+        drop->setDropAction(Qt::CopyAction);
+        drop->accept();
+        if (event->type() == QEvent::Drop)
+            dropImages(paths, pos);
+        return true;
+    }
     if (event->type() == QEvent::Resize || event->type() == QEvent::Move || event->type() == QEvent::Show) {
         for (auto *p : {&layers, &layouts})
             if (p->original == object && p->root) {
@@ -199,6 +245,9 @@ void Surface::setMode(bool active) {
         p.root->show();
         p.root->raise();
     };
+    main->installEventFilter(this);
+    layers.root->installEventFilter(this);
+    layouts.root->installEventFilter(this);
     attach(layouts, scenes, "Plate Layouts");
     attach(layers, sources, "Plate Layers");
     mix = std::make_unique<Mixer>();
@@ -219,6 +268,9 @@ Surface::~Surface() {
 }
 void Surface::detach() {
     timer.stop();
+    if (layers.dock && layers.dock->parentWidget())
+        layers.dock->parentWidget()->removeEventFilter(this);
+    refresh = false;
     if (mode) {
         QSignalBlocker block(mode);
         mode->setChecked(false);
@@ -255,20 +307,23 @@ void Surface::load(const QByteArray &data) {
     clear();
     saved = data;
 }
-QByteArray Surface::save() const {
+QByteArray Surface::save() {
     if (!mix)
         return saved;
     if (!unavailable.isEmpty())
         return unavailable;
     if (mix->state.scenes[0].isEmpty() && mix->state.layers.isEmpty())
         return {};
-    mix->sync();
+    // OBS autosaves can observe a transition or native edit before poll().
+    // Don't consume the only change notification and leave disabled controls.
+    refresh |= mix->sync();
     return mix->state.save();
 }
 void Surface::poll() {
     if (!layers.root || !layouts.root || !mix)
         return;
-    bool changed = mix->sync();
+    bool changed = mix->sync() || refresh;
+    refresh = false;
     if (!layers.root->isVisible() && !layouts.root->isVisible()) {
         if (changed)
             configured = false;
@@ -391,6 +446,8 @@ void Surface::draw() {
         info = "Unsupported Plate data. Saved configuration preserved.";
     else if (!mix->conflict.isEmpty())
         info = mix->conflict + " Check Sources with Plate Mode off.";
+    else if (!mix->missingNative.isEmpty())
+        info = "Only on Program: " + mix->missingNative + ". Restore in Preview before taking.";
     else if (!mix->warning.isEmpty())
         info = mix->warning;
     else if (!r.studio)
@@ -408,7 +465,7 @@ void Surface::draw() {
     else if (!mix->nativeWarning.isEmpty())
         info = mix->nativeWarning;
     else if (s.layers.isEmpty())
-        info = "Add a layer, then use its ⋮ menu to add a source.";
+        info = "Drop an image here or add a layer and choose ⋮ → New Source.";
     layers.status->setText(info);
     layers.status->setVisible(!info.isEmpty());
     QString hint = mix->warning;
@@ -424,7 +481,7 @@ void Surface::draw() {
     }
     layouts.status->setText(hint);
     layouts.status->setVisible(!hint.isEmpty());
-    if ((!configured || !enabled || !hasLayers || s.presets.isEmpty()) && unavailable.isEmpty()) {
+    if (layers.root->visibleRegion().isEmpty() && unavailable.isEmpty()) {
         auto *open = new QPushButton("Show Layers");
         list->addWidget(open);
         connect(open, &QPushButton::clicked, this, [this] {
@@ -434,11 +491,26 @@ void Surface::draw() {
             }
         });
     }
-    if ((!configured || !enabled) && unavailable.isEmpty() && mix->conflict.isEmpty()) {
+    if (!r.studio && unavailable.isEmpty()) {
+        auto *studio = new QPushButton("Enable Studio Mode");
+        studio->setObjectName("enableStudio");
+        rows->addWidget(studio, 0, Qt::AlignLeft);
+        connect(studio, &QPushButton::clicked, this, [] { obs_frontend_set_preview_program_mode(true); });
+    } else if (!mix->missingNative.isEmpty() && mix->conflict.isEmpty() && unavailable.isEmpty()) {
+        auto *recover = new QPushButton("Restore in Preview");
+        recover->setObjectName("restoreNative");
+        rows->addWidget(recover, 0, Qt::AlignLeft);
+        connect(recover, &QPushButton::clicked, this, [this] {
+            if (mix) {
+                mix->restoreNative();
+                draw();
+            }
+        });
+    } else if ((!configured || !enabled) && unavailable.isEmpty() && mix->conflict.isEmpty()) {
         auto *create = new QPushButton(configured ? "Start Plate Preview" : "Set Up Plate");
         create->setObjectName("setup");
         create->setEnabled(r.duplicate && !r.copies && !r.busy);
-        rows->addWidget(create);
+        rows->addWidget(create, 0, Qt::AlignLeft);
         connect(create, &QPushButton::clicked, this, [this] {
             if (mix) {
                 mix->setup();
@@ -515,6 +587,7 @@ void Surface::draw() {
         name->setFixedWidth(88);
         name->setToolTip(l.name + (l.independent ? " · Independent" : " · Included in layouts"));
         name->setObjectName("layerName" + QString::number(row));
+        name->setProperty("plateLayerId", id);
         if (order) {
             name->setToolTip(name->toolTip() + " · Drag to reorder layers");
             order->add(name);
@@ -615,7 +688,8 @@ void Surface::draw() {
     layers.scroll->setWidget(rows->parentWidget());
     if (configured && !enabled) {
         for (auto *b : layers.scroll->widget()->findChildren<QAbstractButton *>())
-            if (b->objectName() != "setup" && !b->objectName().startsWith("disclosure"))
+            if (b->objectName() != "setup" && b->objectName() != "restoreNative" &&
+                !b->objectName().startsWith("disclosure") && b->objectName() != "enableStudio")
                 b->setEnabled(false);
     }
     if (monitor)
@@ -871,6 +945,58 @@ void Surface::pickSource(QString id) {
             addChoice(id, {n, names.value(n)});
     });
     d->open();
+}
+void Surface::dropImages(const QStringList &paths, const QPoint &pos) {
+    QString target;
+    auto *view = layers.scroll->viewport();
+    if (view->isVisible() && view->rect().contains(view->mapFromGlobal(pos))) {
+        auto *body = layers.scroll->widget();
+        int y = body->mapFromGlobal(pos).y();
+        for (auto *label : body->findChildren<QLabel *>()) {
+            auto id = label->property("plateLayerId").toString();
+            if (id.isEmpty())
+                continue;
+            int row = mix->state.order().indexOf(id);
+            auto *line = row < 0 ? nullptr : body->layout()->itemAt(row);
+            if (line && line->geometry().contains(QPoint(label->x(), y))) {
+                target = id;
+                break;
+            }
+        }
+    }
+    for (const auto &path : paths) {
+        QFileInfo file(path);
+        OBSDataAutoRelease data = obs_data_create();
+        obs_data_set_string(data, "file", path.toUtf8());
+        auto name = file.fileName();
+        for (int n = 2;; ++n) {
+            OBSSourceAutoRelease found = obs_get_source_by_name(name.toUtf8());
+            if (!found)
+                break;
+            name = file.fileName() + " " + QString::number(n);
+        }
+        OBSSourceAutoRelease source = obs_source_create("image_source", name.toUtf8(), data, nullptr);
+        if (!source || !obs_source_get_width(source) || !obs_source_get_height(source)) {
+            message = "Cannot open " + file.fileName();
+            draw();
+            continue;
+        }
+        Choice c{obs_source_get_name(source), obs_source_get_uuid(source)};
+        if (target.isEmpty()) {
+            auto w = obs_source_get_width(source), h = obs_source_get_height(source);
+            c.frame.sx = c.frame.sy =
+                qMin(1.f, qMin(float(canvas().width()) / w, float(canvas().height()) / h));
+            stage([&](Stack &s) {
+                Layer layer{file.completeBaseName()};
+                layer.choices << c;
+                s.layers.prepend(layer);
+                s.preview[layer.id] = {c.id, true, c.frame};
+            });
+            mix->select(c.id);
+        } else
+            addChoice(target, c);
+    }
+    obs_frontend_save();
 }
 void Surface::pickImage(QString id) {
     auto *d =

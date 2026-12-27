@@ -8,6 +8,7 @@
 #include <QDir>
 #include <QDockWidget>
 #include <QDoubleSpinBox>
+#include <QDropEvent>
 #include <QFileDialog>
 #include <QInputDialog>
 #include <QLabel>
@@ -15,6 +16,7 @@
 #include <QMainWindow>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPointer>
@@ -70,7 +72,8 @@ QImage sample(QString name) {
     latest.save(dir + "/" + name + ".png");
     return latest;
 }
-std::atomic<int> mediaBlocks{0}, mediaLeak{0};
+std::atomic<int> mediaBlocks{0}, mediaLeak{0}, nativeBlocks{0};
+std::atomic<bool> expectMovie{false};
 void embedded(void *, obs_source_t *, const audio_data *a, bool) {
     auto *p = reinterpret_cast<float *>(a->data[1]);
     if (!p)
@@ -87,11 +90,16 @@ void testAudio(void *, size_t, audio_data *audio) {
     for (uint32_t i = 0; i < audio->frames; ++i)
         peak = qMax(peak, std::abs(p[i]));
     auto *r = reinterpret_cast<float *>(audio->data[1]);
+    float right = 0;
     for (uint32_t i = 0; i < audio->frames; ++i)
-        if (std::abs(r[i]) > .001) {
-            ++mediaLeak;
-            break;
-        }
+        right = qMax(right, std::abs(r[i]));
+    if (expectMovie) {
+        if (right > .04)
+            ++nativeBlocks;
+        if (right > .08)
+            ++doubled;
+    } else if (right > .001)
+        ++mediaLeak;
     if (peak > 0.04)
         ++sound;
     if (peak > 0.08)
@@ -302,7 +310,7 @@ QPushButton *transition() {
     require(false, "native Transition button");
     return nullptr;
 }
-void take(bool fade = false) {
+void take(bool fade = false, int duration = 2000) {
     obs_frontend_source_list list{};
     obs_frontend_get_transitions(&list);
     bool found = false;
@@ -316,7 +324,7 @@ void take(bool fade = false) {
     }
     obs_frontend_source_list_free(&list);
     if (fade)
-        obs_frontend_set_transition_duration(2000);
+        obs_frontend_set_transition_duration(duration);
     auto *button = transition();
     require(found && button->isEnabled(), "ready for native transition");
     button->click();
@@ -1062,6 +1070,36 @@ void arrange() {
         QTimer::singleShot(1700, live);
     });
 }
+// Exercise the same main-window URL handoff on all packaged builds.
+void dropFile(const QString &path) {
+    QMimeData data;
+    data.setUrls({QUrl::fromLocalFile(dir + "/" + path)});
+    const QPoint pos(140, 160);
+    QDragEnterEvent enter(pos, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(window, &enter);
+    require(enter.isAccepted(), "file drag accepted");
+    QDropEvent drop(pos, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(window, &drop);
+}
+void dropStill() {
+    auto prior = sample("before-drop");
+    dropFile("slides.png");
+    QTimer::singleShot(650, [prior] {
+        require(tile(0, "slides.png")->toolTip().contains("Used in Preview") &&
+                    delta(sample("after-drop"), prior) == 0,
+                "image dropped as shot off air");
+        take(true, 250);
+        QTimer::singleShot(1600, [] {
+            require(tile(0, "slides.png")->toolTip().contains("Program") &&
+                        sample("still-on-air").pixelColor(6, 6).green() > 190,
+                    "dropped image on Program");
+            click("visibility0");
+            click("layout0");
+            require(widget<QPushButton>("addLayer")->isEnabled(), "can stage immediately after Fade");
+            finish();
+        });
+    });
+}
 #ifdef __linux__
 OBSSceneItem previewItem(const char *name) {
     OBSSourceAutoRelease preview = obs_frontend_get_current_preview_scene();
@@ -1096,6 +1134,34 @@ void checkDockSwap() {
     plateMode(true);
     plateMode(false);
     require(!layers->isVisible(), "hidden dock stays hidden");
+}
+void movieFade() {
+    dropFile("Recording.mov");
+    QTimer::singleShot(650, [] {
+        auto movie = previewItem("Recording.mov");
+        require(movie && widget<QPushButton>("addLayer")->isEnabled(), "native MOV staged");
+        auto uuid = QString(obs_source_get_uuid(obs_sceneitem_get_source(movie)));
+        expectMovie = true;
+        take(true, 250);
+        QTimer::singleShot(1300, [uuid] {
+            auto next = previewItem("Recording.mov");
+            require(next && uuid == obs_source_get_uuid(obs_sceneitem_get_source(next)) && nativeBlocks > 10,
+                    "same audible MOV in next Preview");
+            click("layout3");
+            int prior = nativeBlocks;
+            take(true, 250);
+            QTimer::singleShot(1200, [prior] {
+                require(nativeBlocks > prior + 15 && !doubled, "movie plays once across repeated Fade");
+                blog(LOG_INFO, "[rehearsal] MOV audible blocks %d before and %d after Fade", prior,
+                     nativeBlocks.load() - prior);
+                click("layout0");
+                plateMode(false);
+                checkDockSwap();
+                showDocks();
+                QTimer::singleShot(3200, dropStill);
+            });
+        });
+    });
 }
 void handoff() {
     require(!window->findChild<QAction *>("plateMode")->isChecked(),
@@ -1164,9 +1230,7 @@ void handoff() {
             take();
             QTimer::singleShot(1600, [first] {
                 require(delta(first, sample("native-repeat")) < 3, "repeated native output");
-                plateMode(false);
-                checkDockSwap();
-                finish();
+                movieFade();
             });
         });
     });
@@ -1184,7 +1248,10 @@ void switchCollections() {
 #ifdef __linux__
                 handoff();
 #else
-                finish();
+                showDocks();
+                if (auto *start = layers->findChild<QPushButton *>("setup"); start && start->isVisible())
+                    click("setup");
+                dropStill();
 #endif
             });
         });

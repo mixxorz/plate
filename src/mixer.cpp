@@ -103,14 +103,15 @@ QString key(obs_sceneitem_t *i) {
     OBSDataAutoRelease d = obs_sceneitem_get_private_settings(i);
     return obs_data_get_string(d, "plate_choice");
 }
-// A direct native input can be linked across banks without modifying the
-// original item. Ambiguous references and audio routes stay under OBS control.
+// Native items keep their original OBS routing. Use the very same source
+// across banks, including for a media file with embedded audio.
 QString itemId(obs_sceneitem_t *item) {
     auto id = key(item);
     if (!id.isEmpty())
         return id;
     auto *source = obs_sceneitem_get_source(item);
-    if (!supported(source) || (obs_source_get_output_flags(source) & (OBS_SOURCE_AUDIO | OBS_SOURCE_SUBMIX)))
+    if (!source || obs_source_removed(source) || obs_source_get_type(source) != OBS_SOURCE_TYPE_INPUT ||
+        (obs_source_get_output_flags(source) & (OBS_SOURCE_COMPOSITE | OBS_SOURCE_SUBMIX)))
         return {};
     return QString("obs:") + obs_source_get_uuid(source);
 }
@@ -385,9 +386,9 @@ void Mixer::write(int index, const Layout &layout, const QStringList &order, boo
     if (reorder && !arrange(target, managed))
         error = "Cannot reconcile the Plate item order. Check OBS Sources.";
 }
-// Called only after a completed transition. Copy item settings into the
-// next off-air scene, using the exact sources and interleaving OBS aired.
-void Mixer::mirrorNative(int bank, obs_source_t *out) {
+// Match the off-air bank after a Take. For explicit recovery, add only
+// missing references and preserve the operator’s current Preview edits.
+void Mixer::mirrorNative(int bank, obs_source_t *out, bool missingOnly) {
     auto target = scene(bank);
     if (!target || obs_source_active(target) || route.program == bank)
         return;
@@ -403,12 +404,16 @@ void Mixer::mirrorNative(int bank, obs_source_t *out) {
         if (!key(src).isEmpty())
             continue;
         auto dst = existing.value(id);
+        if (dst && missingOnly)
+            continue;
         if (!dst)
             dst = obs_scene_add(obs_scene_from_source(target), obs_sceneitem_get_source(src));
         if (!dst) {
             error = "Cannot carry an OBS item forward. Check Preview.";
             return;
         }
+        if (missingOnly)
+            obs_sceneitem_set_order_position(dst, obs_sceneitem_get_order_position(src));
         const auto frame = capture(src);
         if (!(capture(dst) == frame))
             apply(dst, frame);
@@ -416,14 +421,24 @@ void Mixer::mirrorNative(int bank, obs_source_t *out) {
             obs_sceneitem_set_visible(dst, obs_sceneitem_visible(src));
         obs_sceneitem_set_locked(dst, obs_sceneitem_locked(src));
     }
-    if (!arrange(target, order))
+    if (!missingOnly && !arrange(target, order))
         error = "Cannot match OBS order. Check Preview.";
+}
+void Mixer::restoreNative() {
+    sync();
+    if (!offAir() || missingNative.isEmpty() || !conflict.isEmpty())
+        return;
+    OBSSourceAutoRelease tr = obs_get_output_source(0);
+    OBSSourceAutoRelease out = obs_transition_get_source(tr, OBS_TRANSITION_SOURCE_A);
+    if (out && identify(out) == route.program)
+        mirrorNative(route.preview, out, true);
+    sync();
 }
 bool Mixer::read(obs_source_t *s, Layout &layout, bool draft) {
     auto old = layout;
     QMap<QString, OBSSceneItem> byId;
     bool changed = false;
-    QSet<QString> seen;
+    QMap<QString, QString> seen;
     QString problem;
     QStringList orderedLayers;
     QMap<QString, QString> owners;
@@ -449,19 +464,29 @@ bool Mixer::read(obs_source_t *s, Layout &layout, bool draft) {
             continue;
         }
         auto nativeKey = itemId(i);
-        if (nativeKey.isEmpty() || seen.contains(nativeKey))
-            problem = "Nested, repeated or audio-bearing OBS item.";
+        QString name = obs_source_get_name(src);
+        if (nativeKey.isEmpty())
+            problem = "Use a flat input in place of “" + name + "” on " + (draft ? "Preview." : "Program.");
+        else if (seen.contains(nativeKey))
+            problem =
+                "Keep only one native reference to “" + name + "” on " + (draft ? "Preview." : "Program.");
         else
-            seen.insert(nativeKey);
+            seen.insert(nativeKey, name);
     }
     if (!draft)
         programInputs = seen;
-    else if (route.program >= 0 && !seen.contains(programInputs))
-        problem = "An OBS item exists on Program only. Match it in both banks.";
-    if (draft)
-        nativeWarning = seen.isEmpty() ? QString{}
-                                       : "Independent OBS items: " + QString::number(seen.size()) +
-                                             ". Turn off Plate Mode to manage them.";
+    else {
+        if (route.program >= 0) {
+            QStringList missing;
+            for (auto it = programInputs.cbegin(); it != programInputs.cend(); ++it)
+                if (!seen.contains(it.key()))
+                    missing << it.value();
+            missingNative = missing.join(", ");
+        }
+        if (!seen.isEmpty())
+            nativeWarning = seen.size() == 1 ? "Independent OBS input: " + seen.first()
+                                             : QString("%1 independent OBS inputs").arg(seen.size());
+    }
     for (auto &l : state.layers) {
         Cue cue = layout.value(l.id);
         int showing = 0;
@@ -632,12 +657,13 @@ bool Mixer::sync() {
             }
         }
     }
-    auto oldConflict = conflict, oldWarning = nativeWarning;
+    auto oldConflict = conflict, oldWarning = nativeWarning, oldMissing = missingNative;
     bool entering = !resuming && !route.studio && next.studio;
     if (!next.busy) {
         unlock();
         conflict.clear();
         nativeWarning.clear();
+        missingNative.clear();
     }
     bool changed = !(next == route);
     route = next;
@@ -688,9 +714,9 @@ bool Mixer::sync() {
     }
     if (!route.busy)
         resuming = false;
-    return changed || oldConflict != conflict || oldWarning != nativeWarning;
+    return changed || oldConflict != conflict || oldWarning != nativeWarning || oldMissing != missingNative;
 }
-bool Mixer::editable() const { return offAir() && conflict.isEmpty(); }
+bool Mixer::editable() const { return offAir() && conflict.isEmpty() && missingNative.isEmpty(); }
 bool Mixer::offAir() const {
     return route.studio && route.duplicate && !route.copies && !route.busy &&
            route.preview == 1 - state.live && route.preview != route.program && ready() &&

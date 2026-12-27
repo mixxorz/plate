@@ -43,7 +43,8 @@ class Surface : public QObject {
     QSize videoSize;
     QPointer<QWidget> editor;
     QString message;
-    bool configured = false;
+    bool configured = false, refresh = false;
+    void dropImages(const QStringList &, const QPoint &);
     Panel panel(QString);
     void poll();
     void draw();
@@ -66,6 +67,6 @@ class Surface : public QObject {
     void clear();
     ~Surface() override;
     void load(const QByteArray &);
-    QByteArray save() const;
+    QByteArray save();
 };
 } // namespace plate

@@ -28,7 +28,7 @@ struct Placement {
 class Mixer {
     QMap<QString, OBSSource> inputs, visuals;
     QList<OBSWeakSource> transitions;
-    QSet<QString> programInputs;
+    QMap<QString, QString> programInputs;
     QList<OBSSceneItem> temporaryLocks;
     void unlock();
     bool following = false, resuming = false;
@@ -36,7 +36,7 @@ class Mixer {
     int identify(obs_source_t *) const;
     void resolveInputs(bool create = true);
     void write(int, const Layout &, const QStringList &, bool reorder = true);
-    void mirrorNative(int, obs_source_t *);
+    void mirrorNative(int, obs_source_t *, bool missingOnly = false);
     bool offAir() const;
     bool read(obs_source_t *, Layout &, bool);
     void watchTransitions();
@@ -45,7 +45,8 @@ class Mixer {
 
   public:
     Stack state;
-    QString error, warning, conflict, nativeWarning;
+    QString error, warning, conflict, nativeWarning, missingNative;
+    void restoreNative();
     Routing route;
     ~Mixer();
     void initialize();

@@ -120,14 +120,19 @@ def check(root, cmd, cwd, env, data):
         saved = json.loads((root / "basic/scenes/Rehearsal.json").read_text())
         stack = json.loads(saved["modules"]["plate"])
         assert len(stack["presets"]) == 4
-        assert [row["name"] for row in stack["layers"]] == [
+        layers = stack["layers"]
+        if launch:
+            dropped, *layers = layers
+            assert dropped["name"] == "slides"
+            assert dropped["choices"][0]["name"] == "slides.png"
+        assert [row["name"] for row in layers] == [
             "Brand", "Lower thirds", "Camera", "Slides", "Background"
         ]
-        assert [c["name"] for c in stack["layers"][1]["choices"]][:2] == [
+        assert [c["name"] for c in layers[1]["choices"]][:2] == [
             "Maya Chen", "Jonas Ellis"
         ]
-        included = {l["id"] for l in stack["layers"] if not l["independent"]}
-        assert {l["name"] for l in stack["layers"] if l["independent"]} == {
+        included = {l["id"] for l in layers if not l["independent"]}
+        assert {l["name"] for l in layers if l["independent"]} == {
             "Brand",
             "Lower thirds",
         }
@@ -185,6 +190,10 @@ if __name__ == "__main__":
         ],
         check=True,
     )
+    subprocess.run([
+        "/usr/bin/ffmpeg", "-loglevel", "error", "-i", home / "camera.mkv",
+        "-c", "copy", home / "Recording.mov",
+    ], check=True)
     check(root, [obs], obs.parent.parent, env, home)
     for mode in ("direct", "copy"):
         os.environ["PLATE_SCENES"] = mode
