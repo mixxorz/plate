@@ -874,7 +874,8 @@ void Surface::tileMenu(QString id, QPoint point, QString choice) {
                 obs_frontend_open_sceneitem_edit_transform(it);
         })->setEnabled(staged);
         if (auto src = mix->choices().value(choice)) {
-            menuAction(m, "properties", "Properties…", [=] { sourceDialog(choice, "properties"); });
+            if (obs_source_configurable(src))
+                menuAction(m, "properties", "Properties…", [=] { sourceDialog(choice, "properties"); });
             menuAction(m, "filters", "Filters…", [=] { sourceDialog(choice, "filters"); });
             if (obs_source_get_output_flags(src) & OBS_SOURCE_INTERACTION)
                 menuAction(m, "interact", "Interact…", [=] { sourceDialog(choice, "interact"); });
@@ -1019,7 +1020,7 @@ void Surface::createSource(QString id, QString type, QString label) {
         }
         Choice choice{n, obs_source_get_uuid(src)};
         addChoice(id, choice);
-        if (mix->item(choice.id))
+        if (mix->item(choice.id) && obs_source_configurable(src))
             obs_frontend_open_source_properties(src);
     });
 }
