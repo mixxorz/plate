@@ -18,9 +18,6 @@ void save(obs_data_t *data, bool saving, void *) {
 void event(enum obs_frontend_event e, void *) {
     if (e == OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP && docks)
         docks->clear();
-    if ((e == OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED || e == OBS_FRONTEND_EVENT_FINISHED_LOADING) &&
-        docks)
-        docks->ensureLoaded();
     if (e == OBS_FRONTEND_EVENT_EXIT)
         docks.reset();
 }
@@ -32,4 +29,8 @@ bool obs_module_load() {
     obs_frontend_add_event_callback(event, nullptr);
     return true;
 }
-void obs_module_unload() { docks.reset(); }
+void obs_module_unload() {
+    obs_frontend_remove_save_callback(save, nullptr);
+    obs_frontend_remove_event_callback(event, nullptr);
+    docks.reset();
+}

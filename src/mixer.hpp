@@ -1,6 +1,7 @@
 #pragma once
 #include "stack.hpp"
 #include <QImage>
+#include <QSet>
 #include <QTransform>
 #include <functional>
 #include <obs.hpp>
@@ -27,11 +28,16 @@ struct Placement {
 class Mixer {
     QMap<QString, OBSSource> inputs, visuals;
     QList<OBSWeakSource> transitions;
-    bool following = false;
+    QSet<QString> programInputs;
+    QList<OBSSceneItem> temporaryLocks;
+    void unlock();
+    bool following = false, resuming = false;
     OBSSource scene(int) const;
     int identify(obs_source_t *) const;
-    void resolveInputs();
-    void write(int, const Layout &, const QStringList &);
+    void resolveInputs(bool create = true);
+    void write(int, const Layout &, const QStringList &, bool reorder = true);
+    void mirrorNative(int, obs_source_t *);
+    bool offAir() const;
     bool read(obs_source_t *, Layout &, bool);
     void watchTransitions();
     static void starting(void *, calldata_t *);
@@ -39,7 +45,7 @@ class Mixer {
 
   public:
     Stack state;
-    QString error, warning;
+    QString error, warning, conflict, nativeWarning;
     Routing route;
     ~Mixer();
     void initialize();

@@ -9,6 +9,7 @@
 #include <QImageReader>
 #include <QInputDialog>
 #include <QLineEdit>
+#include <QMainWindow>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
@@ -85,10 +86,13 @@ const Layout *bus(const Stack &s, int id) {
     return id == s.live ? &s.program : &s.preview;
 }
 } // namespace
-Surface::Panel Surface::panel(const char *id, const char *name, QString add) {
+Surface::Panel Surface::panel(QString add) {
     Panel p{};
     p.root = new QWidget;
+    p.root->setAutoFillBackground(true);
+    p.root->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
     auto *v = new QVBoxLayout(p.root);
+    v->setSizeConstraint(QLayout::SetNoConstraint);
     v->setContentsMargins(4, 0, 4, 4);
     v->setSpacing(4);
     p.scroll = new QScrollArea;
@@ -102,16 +106,19 @@ Surface::Panel Surface::panel(const char *id, const char *name, QString add) {
     p.bar->addWidget(p.add);
     p.bar->addStretch();
     v->addLayout(p.bar);
-    p.root->resize(add == "Add Layer" ? 580 : 220, 400);
-    if (!obs_frontend_add_dock_by_id(id, name, p.root))
-        delete p.root;
     return p;
 }
 Surface::Surface() {
-    layouts = panel("plate-layouts", "Plate Layouts", "Save Layout");
-    layers = panel("plate-layers", "Plate Layers", "Add Layer");
-    if (!layers.root || !layouts.root)
+    layouts = panel("Save Layout");
+    layers = panel("Add Layer");
+    layouts.root->setObjectName("plate-layouts");
+    layers.root->setObjectName("plate-layers");
+    mode = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction("Plate Mode"));
+    if (!mode)
         return;
+    mode->setObjectName("plateMode");
+    mode->setCheckable(true);
+    connect(mode, &QAction::toggled, this, &Surface::setMode);
     auto *label = new QLabel("Size");
     thumbnailSize = new QSlider(Qt::Horizontal);
     thumbnailSize->setRange(Stack::minScale, Stack::maxScale);
@@ -145,9 +152,91 @@ Surface::Surface() {
         });
     });
     connect(&timer, &QTimer::timeout, this, &Surface::poll);
+}
+// Do not take ownership of OBS's scene list or source model. They must
+// remain connected to the canvas and retain their original QObject parents.
+bool Surface::eventFilter(QObject *object, QEvent *event) {
+    if (event->type() == QEvent::Resize || event->type() == QEvent::Move || event->type() == QEvent::Show) {
+        for (auto *p : {&layers, &layouts})
+            if (p->original == object && p->root) {
+                p->root->setGeometry(p->original->geometry());
+                p->root->raise();
+            }
+    }
+    return false;
+}
+void Surface::setMode(bool active) {
+    if (!active) {
+        if (mix && unavailable.isEmpty() && (!mix->state.scenes[0].isEmpty() || !mix->state.layers.isEmpty()))
+            saved = mix->state.save();
+        detach();
+        return;
+    }
+    auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+    if (!main) {
+        mode->setChecked(false);
+        return;
+    }
+    auto *scenes = main->findChild<QDockWidget *>("scenesDock");
+    auto *sources = main->findChild<QDockWidget *>("sourcesDock");
+    if (!scenes || !sources || !scenes->widget() || !sources->widget() || !layers.root || !layouts.root) {
+        mode->setChecked(false);
+        QMessageBox::warning(main, "Plate Mode", "Could not locate both OBS Scenes and Sources panels.");
+        return;
+    }
+    auto attach = [this](Panel &p, QDockWidget *dock, QString title) {
+        p.dock = dock;
+        p.original = dock->widget();
+        p.title = dock->windowTitle();
+        p.action = dock->toggleViewAction()->text();
+        p.wasDisabled = p.original->testAttribute(Qt::WA_ForceDisabled);
+        p.root->setParent(dock);
+        p.original->setEnabled(false);
+        p.original->installEventFilter(this);
+        dock->setWindowTitle(title);
+        dock->toggleViewAction()->setText(title);
+        p.root->setGeometry(p.original->geometry());
+        p.root->show();
+        p.root->raise();
+    };
+    attach(layouts, scenes, "Plate Layouts");
+    attach(layers, sources, "Plate Layers");
+    mix = std::make_unique<Mixer>();
+    if (!saved.isEmpty() && !mix->state.load(saved, canvas()))
+        unavailable = saved;
+    else {
+        mix->initialize();
+        message = mix->error;
+    }
+    draw();
     timer.start(125);
 }
-void Surface::clear() {
+Surface::~Surface() {
+    detach();
+    delete layers.root.data();
+    delete layouts.root.data();
+    delete mode.data();
+}
+void Surface::detach() {
+    timer.stop();
+    if (mode) {
+        QSignalBlocker block(mode);
+        mode->setChecked(false);
+    }
+    for (auto *p : {&layers, &layouts}) {
+        if (!p->dock)
+            continue;
+        if (p->root)
+            p->root->hide();
+        if (p->original) {
+            p->original->removeEventFilter(this);
+            p->original->setEnabled(!p->wasDisabled);
+        }
+        p->dock->setWindowTitle(p->title);
+        p->dock->toggleViewAction()->setText(p->action);
+        p->dock = nullptr;
+        p->original = nullptr;
+    }
     if (editor)
         editor->close();
     monitor.reset();
@@ -158,23 +247,20 @@ void Surface::clear() {
     unavailable.clear();
     configured = false;
 }
+void Surface::clear() {
+    detach();
+    saved.clear();
+}
 void Surface::load(const QByteArray &data) {
     clear();
-    mix = std::make_unique<Mixer>();
-    if (!data.isEmpty()) {
-        if (!mix->state.load(data, canvas()))
-            unavailable = data;
-        else {
-            mix->initialize();
-            message = mix->error;
-        }
-    }
-    draw();
+    saved = data;
 }
 QByteArray Surface::save() const {
+    if (!mix)
+        return saved;
     if (!unavailable.isEmpty())
         return unavailable;
-    if (!mix || (mix->state.scenes[0].isEmpty() && mix->state.layers.isEmpty()))
+    if (mix->state.scenes[0].isEmpty() && mix->state.layers.isEmpty())
         return {};
     mix->sync();
     return mix->state.save();
@@ -303,6 +389,8 @@ void Surface::draw() {
     layouts.status->setTextFormat(Qt::PlainText);
     if (!unavailable.isEmpty())
         info = "Unsupported Plate data. Saved configuration preserved.";
+    else if (!mix->conflict.isEmpty())
+        info = mix->conflict + " Check Sources with Plate Mode off.";
     else if (!mix->warning.isEmpty())
         info = mix->warning;
     else if (!r.studio)
@@ -317,6 +405,8 @@ void Surface::draw() {
         info = "Set up two managed scenes in Preview. Keep audio on an independent OBS route.";
     else if (!enabled)
         info = "Start Plate in Preview to edit layers.";
+    else if (!mix->nativeWarning.isEmpty())
+        info = mix->nativeWarning;
     else if (s.layers.isEmpty())
         info = "Add a layer, then use its ⋮ menu to add a source.";
     layers.status->setText(info);
@@ -335,7 +425,7 @@ void Surface::draw() {
     layouts.status->setText(hint);
     layouts.status->setVisible(!hint.isEmpty());
     if ((!configured || !enabled || !hasLayers || s.presets.isEmpty()) && unavailable.isEmpty()) {
-        auto *open = new QPushButton("Show Plate Layers");
+        auto *open = new QPushButton("Show Layers");
         list->addWidget(open);
         connect(open, &QPushButton::clicked, this, [this] {
             if (auto *dock = qobject_cast<QDockWidget *>(layers.root->parentWidget())) {
@@ -344,7 +434,7 @@ void Surface::draw() {
             }
         });
     }
-    if ((!configured || !enabled) && unavailable.isEmpty()) {
+    if ((!configured || !enabled) && unavailable.isEmpty() && mix->conflict.isEmpty()) {
         auto *create = new QPushButton(configured ? "Start Plate Preview" : "Set Up Plate");
         create->setObjectName("setup");
         create->setEnabled(r.duplicate && !r.copies && !r.busy);
@@ -359,7 +449,7 @@ void Surface::draw() {
     }
     QPushButton *back = nullptr;
     if (enabled && mix->canReturn()) {
-        back = new QPushButton("Preview Original Scene");
+        back = new QPushButton("Preview Original");
         back->setObjectName("returnScene");
         back->setToolTip("Stage your previous OBS scene. Use Transition to take it.");
 
@@ -547,7 +637,7 @@ void Surface::draw() {
         body->setContentsMargins(12, 3, 5, 3);
         btn->setObjectName("layout" + QString::number(i));
         btn->setEnabled(enabled && !active.isEmpty());
-        caption(body, preset.name, 164);
+        caption(body, preset.name, 164)->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         if (active.isEmpty())
             btn->setToolTip("None of this layout’s saved layers are included.");
         list->addWidget(btn);

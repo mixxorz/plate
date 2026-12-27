@@ -237,6 +237,17 @@ void setup() {
     require(audio, "independent audio");
     obs_set_output_source(1, audio);
 }
+void plateMode(bool on) {
+    auto *action = window->findChild<QAction *>("plateMode");
+    require(action && action->isCheckable(), "Tools > Plate Mode");
+    if (action->isChecked() != on)
+        action->trigger();
+    require(action->isChecked() == on, "Plate Mode toggled");
+    for (auto *dock : {layers, layouts}) {
+        require(dock->widget()->isEnabled() != on, "native editing state");
+        require(dock->windowTitle().startsWith("Plate ") == on, "dock title");
+    }
+}
 void showDocks() {
     auto *obs = static_cast<QMainWindow *>(obs_frontend_get_main_window());
     window = obs;
@@ -250,8 +261,9 @@ void showDocks() {
         require(dock->isVisible(), "dock opens");
         return dock;
     };
-    layers = open("plate-layers");
-    layouts = open("plate-layouts");
+    layers = open("sourcesDock");
+    layouts = open("scenesDock");
+    plateMode(true);
     // Test-only arrangement, just as an operator drags docks into place.
     obs->showNormal();
 #ifdef __linux__
@@ -268,10 +280,6 @@ void showDocks() {
     auto *mixer = obs->findChild<QDockWidget *>("mixerDock");
     auto *transitions = obs->findChild<QDockWidget *>("transitionsDock");
     if (scenes && sources && mixer && transitions) {
-        for (auto *d : {scenes, sources})
-            if (d->isVisible())
-                d->toggleViewAction()->trigger();
-        require(!scenes->isVisible() && !sources->isVisible(), "stock docks closed");
         obs->splitDockWidget(mixer, layouts, Qt::Horizontal);
         obs->splitDockWidget(layouts, layers, Qt::Horizontal);
         obs->resizeDocks({mixer, layers, layouts}, {200, 585, 200}, Qt::Horizontal);
@@ -530,7 +538,7 @@ void pointerEvent(QEvent::Type type, QPoint point) {
 }
 void beginDrag(QWidget *from, QWidget *to, QPoint offset) {
     pressed = from;
-    auto *scroll = layers->findChild<QScrollArea *>();
+    auto *scroll = layers->findChild<QWidget *>("plate-layers")->findChild<QScrollArea *>();
     scroll->ensureWidgetVisible(to, 2, 2);
     dropPoint = to->mapToGlobal(to->rect().center() + offset);
     pointerEvent(QEvent::MouseButtonPress, from->mapToGlobal(from->rect().center()));
@@ -684,12 +692,12 @@ void settle() {
                 !tile(3, "Main camera")->accessibleName().contains("Program"),
             "B tally");
 
-    layers->close();
-    layouts->close();
+    layers->toggleViewAction()->trigger();
+    layouts->toggleViewAction()->trigger();
+    require(!layers->isVisible() && !layouts->isVisible(), "native Docks menu hides Plate");
     obs_frontend_set_preview_program_mode(false);
     QTimer::singleShot(1100, [] {
-        require(!layers->isVisible() && !layouts->isVisible() && delta(b, sample("closed")) < 3,
-                "B survives dock and Studio Mode exit");
+        require(delta(b, sample("closed")) < 3, "B survives dock and Studio Mode exit");
         showDocks();
         QTimer::singleShot(450, [] {
             require(!widget<QPushButton>("layout3")->isEnabled(), "no staging in normal mode");
@@ -840,7 +848,10 @@ void compactView() {
     click("disclosure1");
     click("disclosure4");
     resizeShots(true);
-    auto labels = layers->findChild<QScrollArea *>()->widget()->findChildren<QLabel *>("summary1");
+    auto labels = layers->findChild<QWidget *>("plate-layers")
+                      ->findChild<QScrollArea *>()
+                      ->widget()
+                      ->findChildren<QLabel *>("summary1");
     require(labels.size() == 2 && labels[0]->toolTip().contains("Jonas Ellis · Used in Preview") &&
                 labels[1]->toolTip().contains("Maya Chen · Used in Program") &&
                 outline(labels[0]) == outline(widget<QPushButton>("layout3")) &&
@@ -861,7 +872,18 @@ void continued() {
         require(delta(a, sample("split-preview")) < 3, "split stays off air");
         checkTiles();
         resizeShots(false);
-        QTimer::singleShot(1100, compactView);
+        QTimer::singleShot(800, [] {
+            screenshot("Plate-On");
+            auto *stock = layers->widget();
+            auto geometry = layers->geometry();
+            plateMode(false);
+            require(layers->widget() == stock && layers->geometry() == geometry, "stock widget and position");
+            QTimer::singleShot(600, [] {
+                screenshot("Plate-Off");
+                plateMode(true);
+                QTimer::singleShot(1000, compactView);
+            });
+        });
     });
 }
 #ifdef __linux__
@@ -1040,6 +1062,116 @@ void arrange() {
         QTimer::singleShot(1700, live);
     });
 }
+#ifdef __linux__
+OBSSceneItem previewItem(const char *name) {
+    OBSSourceAutoRelease preview = obs_frontend_get_current_preview_scene();
+    return OBSSceneItem(obs_scene_find_source(obs_scene_from_source(preview), name));
+}
+void checkDockSwap() {
+    auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+    auto *original = layers->widget();
+    auto title = layers->windowTitle();
+    auto action = layers->toggleViewAction()->text();
+    main->tabifyDockWidget(layouts, layers);
+    layers->raise();
+    plateMode(true);
+    require(main->tabifiedDockWidgets(layers).contains(layouts), "tabbed docks kept");
+    plateMode(false);
+    require(main->tabifiedDockWidgets(layers).contains(layouts) && layers->widget() == original &&
+                layers->windowTitle() == title && layers->toggleViewAction()->text() == action,
+            "restored tabbed dock");
+    layers->setFloating(true);
+    layers->resize(310, 395);
+    QApplication::processEvents();
+    auto rect = layers->geometry();
+    plateMode(true);
+    QApplication::processEvents();
+    auto *panel = layers->findChild<QWidget *>("plate-layers");
+    require(layers->isFloating() && panel->geometry() == original->geometry(), "narrow floating Plate dock");
+    plateMode(false);
+    require(layers->isFloating() && layers->geometry() == rect && layers->widget() == original &&
+                original->isEnabled(),
+            "floating dock restored");
+    layers->toggleViewAction()->trigger();
+    plateMode(true);
+    plateMode(false);
+    require(!layers->isVisible(), "hidden dock stays hidden");
+}
+void handoff() {
+    require(!window->findChild<QAction *>("plateMode")->isChecked(),
+            "collection change restored native mode");
+    showDocks();
+    if (auto *start = layers->findChild<QPushButton *>("setup"); start && start->isVisible())
+        click("setup");
+    click("layout0");
+    plateMode(false);
+    auto jonas = previewItem("Jonas Ellis");
+    auto maya = previewItem("Maya Chen");
+    require(jonas && maya && obs_sceneitem_visible(maya), "native title items");
+    obs_sceneitem_set_visible(jonas, true);
+    plateMode(true);
+    require(!widget<QPushButton>("layout0")->isEnabled() &&
+                widget<QLabel>("plateStatus")->text().contains("Multiple choices") &&
+                obs_sceneitem_visible(jonas) && obs_sceneitem_visible(maya),
+            "overlapping choices require reconciliation");
+    plateMode(false);
+    obs_sceneitem_set_visible(maya, false);
+    OBSSourceAutoRelease preview = obs_frontend_get_current_preview_scene();
+    auto *scene = obs_scene_from_source(preview);
+    auto add = [&](const char *name, QString file) {
+        OBSDataAutoRelease opts = obs_data_create();
+        obs_data_set_string(opts, "file", (dir + "/" + file + ".png").toUtf8());
+        OBSSourceAutoRelease source = obs_source_create("image_source", name, opts, nullptr);
+        auto *item = obs_scene_add(scene, source);
+        require(item, "native addition");
+        return item;
+    };
+    auto *banner = add("Native banner", "banner");
+    auto *badge = add("Native badge", "Field");
+    int position = obs_sceneitem_get_order_position(banner) - 1;
+    obs_sceneitem_set_order_position(banner, position);
+    vec2 pos;
+    vec2_set(&pos, 0, 100);
+    obs_sceneitem_set_pos(badge, &pos);
+    auto bannerSource = QString(obs_source_get_uuid(obs_sceneitem_get_source(banner)));
+    QTimer::singleShot(500, [position, bannerSource] {
+        require(obs_sceneitem_visible(previewItem("Jonas Ellis")) &&
+                    !obs_sceneitem_visible(previewItem("Maya Chen")),
+                "native changes survive with Plate off");
+        plateMode(true);
+        require(tile(1, "Jonas Ellis")->toolTip().contains("Used in Preview") &&
+                    tile(1, "Maya Chen")->toolTip().contains("Used in Program"),
+                "re-read actual native items");
+        click("layout3");
+        click("layout0");
+        require(obs_sceneitem_get_order_position(previewItem("Native banner")) == position &&
+                    obs_sceneitem_visible(previewItem("Native badge")),
+                "layout kept native slots");
+        require(delta(sample("native-offair"), QImage(dir + "/A.png")) < 4, "mode switch off air");
+        take();
+        QTimer::singleShot(1600, [position, bannerSource] {
+            auto banner = previewItem("Native banner"), badge = previewItem("Native badge");
+            require(banner && badge &&
+                        bannerSource == obs_source_get_uuid(obs_sceneitem_get_source(banner)) &&
+                        obs_sceneitem_get_order_position(banner) == position,
+                    "native items follow Take by reference");
+            vec2 pos;
+            obs_sceneitem_get_pos(badge, &pos);
+            require(qAbs(pos.y - 100) < .1 && obs_sceneitem_visible(badge),
+                    "native transform and visibility");
+            auto first = sample("native-taken");
+            require(first.pixelColor(8, 8).green() > 190, "native overlay delivered");
+            take();
+            QTimer::singleShot(1600, [first] {
+                require(delta(first, sample("native-repeat")) < 3, "repeated native output");
+                plateMode(false);
+                checkDockSwap();
+                finish();
+            });
+        });
+    });
+}
+#endif
 void switchCollections() {
     obs_frontend_set_current_scene_collection("Spare");
     QTimer::singleShot(1300, [] {
@@ -1049,7 +1181,11 @@ void switchCollections() {
             obs_frontend_set_current_scene_collection("Rehearsal");
             QTimer::singleShot(1900, [] {
                 require(delta(sample("returned"), QImage(dir + "/A.png")) < 4, "collection round trip");
+#ifdef __linux__
+                handoff();
+#else
                 finish();
+#endif
             });
         });
     });

@@ -1,6 +1,8 @@
 #pragma once
 #include "monitor.hpp"
+#include <QAction>
 #include <QBoxLayout>
+#include <QDockWidget>
 #include <QLabel>
 #include <QPointer>
 #include <QPushButton>
@@ -12,12 +14,20 @@
 namespace plate {
 class Surface : public QObject {
     struct Panel {
-        QPointer<QWidget> root;
+        QPointer<QWidget> root, original;
+        QPointer<QDockWidget> dock;
+        QString title, action;
+        bool wasDisabled = false;
         QScrollArea *scroll;
         QLabel *status;
         QPushButton *add;
         QHBoxLayout *bar;
     } layers, layouts;
+    QPointer<QAction> mode;
+    QByteArray saved;
+    void setMode(bool);
+    void detach();
+    bool eventFilter(QObject *, QEvent *) override;
     QSlider *thumbnailSize = nullptr;
     std::unique_ptr<Mixer> mix;
     std::unique_ptr<Monitor> monitor;
@@ -34,7 +44,7 @@ class Surface : public QObject {
     QPointer<QWidget> editor;
     QString message;
     bool configured = false;
-    Panel panel(const char *, const char *, QString);
+    Panel panel(QString);
     void poll();
     void draw();
     void reorder(int bank, const QString &layer, int from, int to);
@@ -54,10 +64,7 @@ class Surface : public QObject {
   public:
     Surface();
     void clear();
-    void ensureLoaded() {
-        if (!mix)
-            load({});
-    }
+    ~Surface() override;
     void load(const QByteArray &);
     QByteArray save() const;
 };

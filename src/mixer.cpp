@@ -103,6 +103,17 @@ QString key(obs_sceneitem_t *i) {
     OBSDataAutoRelease d = obs_sceneitem_get_private_settings(i);
     return obs_data_get_string(d, "plate_choice");
 }
+// A direct native input can be linked across banks without modifying the
+// original item. Ambiguous references and audio routes stay under OBS control.
+QString itemId(obs_sceneitem_t *item) {
+    auto id = key(item);
+    if (!id.isEmpty())
+        return id;
+    auto *source = obs_sceneitem_get_source(item);
+    if (!supported(source) || (obs_source_get_output_flags(source) & (OBS_SOURCE_AUDIO | OBS_SOURCE_SUBMIX)))
+        return {};
+    return QString("obs:") + obs_source_get_uuid(source);
+}
 QList<OBSSceneItem> items(obs_source_t *s) {
     QList<OBSSceneItem> list;
     if (auto *sc = obs_scene_from_source(s))
@@ -114,6 +125,36 @@ QList<OBSSceneItem> items(obs_source_t *s) {
             },
             &list);
     return list;
+}
+// Replace only the specified slots, preserving the relative positions of
+// everything else. OBS enumerates and reorders scene items bottom first.
+bool arrange(obs_source_t *scene, const QStringList &order) {
+    auto list = items(scene);
+    QMap<QString, obs_sceneitem_t *> byId;
+    QList<int> positions;
+    QList<obs_sceneitem_t *> sorted;
+    for (const auto &item : list) {
+        auto id = itemId(item);
+        if (order.contains(id)) {
+            if (byId.contains(id))
+                return false;
+            byId[id] = item;
+            positions << sorted.size();
+        }
+        sorted << item.Get();
+    }
+    if (positions.size() != order.size())
+        return false;
+    bool changed = false;
+    for (int i = 0; i < positions.size(); ++i) {
+        auto &item = sorted[positions[i]];
+        auto *next = byId.value(order[i]);
+        if (!next)
+            return false;
+        changed |= item != next;
+        item = next;
+    }
+    return !changed || obs_scene_reorder_items(obs_scene_from_source(scene), sorted.data(), sorted.size());
 }
 Frame capture(obs_sceneitem_t *item) {
     obs_transform_info t{};
@@ -207,7 +248,7 @@ void registerVideo() {
     };
     obs_register_source(&i);
 }
-void Mixer::resolveInputs() {
+void Mixer::resolveInputs(bool create) {
     QMap<QString, OBSSource> originals, next;
     QStringList missing, absent;
     for (auto &l : state.layers)
@@ -232,7 +273,7 @@ void Mixer::resolveInputs() {
             } else if (!QFile::exists(file(c)))
                 missing << c.name;
             auto v = visuals.value(c.id);
-            if (!v || obs_source_removed(v)) {
+            if (create && (!v || obs_source_removed(v))) {
                 OBSDataAutoRelease d = obs_data_create();
                 obs_data_set_string(d, asset ? "asset" : "input", (asset ? c.id : c.source).toUtf8());
                 auto name = asset ? c.name : c.name + " (video)";
@@ -282,13 +323,14 @@ void Mixer::initialize() {
                         visuals[id] = src;
                 }
         }
-    resolveInputs();
+    resolveInputs(false);
+    resuming = true;
     if (!warning.isEmpty())
         blog(LOG_WARNING, "[Plate] %s", qPrintable(warning));
     sync();
     following = route.preview >= 0;
 }
-void Mixer::write(int index, const Layout &layout, const QStringList &order) {
+void Mixer::write(int index, const Layout &layout, const QStringList &order, bool reorder) {
     auto target = scene(index);
     if (!target || obs_source_active(target) || route.program == index)
         return;
@@ -298,7 +340,7 @@ void Mixer::write(int index, const Layout &layout, const QStringList &order) {
         if (!id.isEmpty())
             existing.insert(id, it);
     }
-    int pos = 0;
+    QStringList managed;
     for (auto it = order.crbegin(); it != order.crend(); ++it) {
         int row = state.order().indexOf(*it);
         if (row < 0)
@@ -334,30 +376,116 @@ void Mixer::write(int index, const Layout &layout, const QStringList &order) {
                 obs_sceneitem_select(item, false);
             if (obs_sceneitem_visible(item) != show)
                 obs_sceneitem_set_visible(item, show);
-            if (obs_sceneitem_get_order_position(item) != pos)
-                obs_sceneitem_set_order_position(item, pos);
-            obs_sceneitem_set_locked(item, false);
-            ++pos;
+            managed << c.id;
+            reorder |= created;
         }
     }
     for (auto &i : existing)
         obs_sceneitem_remove(i);
+    if (reorder && !arrange(target, managed))
+        error = "Cannot reconcile the Plate item order. Check OBS Sources.";
+}
+// Called only after a completed transition. Copy item settings into the
+// next off-air scene, using the exact sources and interleaving OBS aired.
+void Mixer::mirrorNative(int bank, obs_source_t *out) {
+    auto target = scene(bank);
+    if (!target || obs_source_active(target) || route.program == bank)
+        return;
+    QMap<QString, OBSSceneItem> existing;
+    for (const auto &i : items(target))
+        existing.insert(itemId(i), i);
+    QStringList order;
+    for (const auto &src : items(out)) {
+        auto id = itemId(src);
+        if (id.isEmpty() || order.contains(id))
+            return;
+        order << id;
+        if (!key(src).isEmpty())
+            continue;
+        auto dst = existing.value(id);
+        if (!dst)
+            dst = obs_scene_add(obs_scene_from_source(target), obs_sceneitem_get_source(src));
+        if (!dst) {
+            error = "Cannot carry an OBS item forward. Check Preview.";
+            return;
+        }
+        const auto frame = capture(src);
+        if (!(capture(dst) == frame))
+            apply(dst, frame);
+        if (obs_sceneitem_visible(dst) != obs_sceneitem_visible(src))
+            obs_sceneitem_set_visible(dst, obs_sceneitem_visible(src));
+        obs_sceneitem_set_locked(dst, obs_sceneitem_locked(src));
+    }
+    if (!arrange(target, order))
+        error = "Cannot match OBS order. Check Preview.";
 }
 bool Mixer::read(obs_source_t *s, Layout &layout, bool draft) {
     auto old = layout;
     QMap<QString, OBSSceneItem> byId;
-    for (auto &i : items(s))
-        byId[key(i)] = i;
+    bool changed = false;
+    QSet<QString> seen;
+    QString problem;
+    QStringList orderedLayers;
+    QMap<QString, QString> owners;
+    for (const auto &layer : state.layers)
+        for (const auto &c : layer.choices)
+            owners[c.id] = layer.id;
+    for (auto &i : items(s)) {
+        auto id = key(i);
+        auto *src = obs_sceneitem_get_source(i);
+        if (!id.isEmpty()) {
+            if (!draft && !owners.contains(id) && !obs_sceneitem_visible(i))
+                continue;
+            if (byId.contains(id) || !owners.contains(id) ||
+                (visuals.contains(id) && visuals.value(id).Get() != src))
+                problem = "Conflicting Plate item. Undo the native change.";
+            byId[id] = i;
+            auto owner = owners.value(id);
+            if (orderedLayers.isEmpty() || orderedLayers.first() != owner) {
+                if (orderedLayers.contains(owner))
+                    problem = "Keep each Plate layer’s choices together.";
+                orderedLayers.prepend(owner);
+            }
+            continue;
+        }
+        auto nativeKey = itemId(i);
+        if (nativeKey.isEmpty() || seen.contains(nativeKey))
+            problem = "Nested, repeated or audio-bearing OBS item.";
+        else
+            seen.insert(nativeKey);
+    }
+    if (!draft)
+        programInputs = seen;
+    else if (route.program >= 0 && !seen.contains(programInputs))
+        problem = "An OBS item exists on Program only. Match it in both banks.";
+    if (draft)
+        nativeWarning = seen.isEmpty() ? QString{}
+                                       : "Independent OBS items: " + QString::number(seen.size()) +
+                                             ". Turn off Plate Mode to manage them.";
     for (auto &l : state.layers) {
         Cue cue = layout.value(l.id);
+        int showing = 0;
         for (auto &c : l.choices) {
             auto i = byId.value(c.id);
-            if (!i)
+            if (!i) {
+                if (draft && visuals.contains(c.id))
+                    problem = "Missing managed choice " + c.name + ". Undo the removal.";
                 continue;
-            if (draft)
-                c.frame = capture(i);
-            if (obs_sceneitem_visible(i))
+            }
+            if (draft) {
+                auto frame = capture(i);
+                changed |= !(frame == c.frame);
+                c.frame = frame;
+            }
+            if (obs_sceneitem_visible(i)) {
+                ++showing;
                 cue.choice = c.id;
+            }
+        }
+        if (showing > 1) {
+            problem = "Multiple choices visible in " + l.name + ". Leave one visible.";
+            layout.remove(l.id);
+            continue;
         }
         if (auto i = byId.value(cue.choice)) {
             cue.frame = capture(i);
@@ -366,13 +494,29 @@ bool Mixer::read(obs_source_t *s, Layout &layout, bool draft) {
         } else if (cue.visible)
             layout[l.id].visible = false;
     }
-    return old != layout;
+    if (!problem.isEmpty())
+        conflict = problem;
+    if (draft) {
+        if (problem.isEmpty()) {
+            // Leave empty layers in place while reflecting native reorders.
+            auto order = state.order();
+            int index = 0;
+            for (auto &id : order)
+                if (orderedLayers.contains(id))
+                    id = orderedLayers.at(index++);
+            if (state.order() != order) {
+                state.restoreOrder(order);
+                changed = true;
+            }
+        }
+    }
+    return changed || old != layout;
 }
 OBSSceneItem Mixer::item(const QString &id) const {
     if (id.isEmpty())
         return {};
     for (auto &i : items(scene(1 - state.live)))
-        if (key(i) == id)
+        if (itemId(i) == id)
             return i;
     return {};
 }
@@ -380,7 +524,7 @@ void Mixer::select(const QString &id) {
     if (!editable())
         return;
     for (auto &i : items(scene(route.preview)))
-        obs_sceneitem_select(i, key(i) == id && obs_sceneitem_visible(i));
+        obs_sceneitem_select(i, itemId(i) == id && obs_sceneitem_visible(i));
 }
 Placement Mixer::placement(const QString &id, QSize size) const {
     auto i = item(id);
@@ -408,6 +552,7 @@ Placement Mixer::placement(const QString &id, QSize size) const {
     return {QTransform(m.x.x, m.x.y, m.y.x, m.y.y, m.t.x, m.t.y), r};
 }
 Mixer::~Mixer() {
+    unlock();
     for (auto &w : transitions)
         if (auto t = OBSGetStrongRef(w))
             signal_handler_disconnect(obs_source_get_signal_handler(t), "transition_start", starting, this);
@@ -429,8 +574,15 @@ void Mixer::lock(int bank) {
     if (bank < 0)
         return;
     for (auto &i : items(scene(bank)))
-        if (!key(i).isEmpty())
+        if (!key(i).isEmpty() && !obs_sceneitem_locked(i)) {
+            temporaryLocks << i;
             obs_sceneitem_set_locked(i, true);
+        }
+}
+void Mixer::unlock() {
+    for (auto &item : temporaryLocks)
+        obs_sceneitem_set_locked(item, false);
+    temporaryLocks.clear();
 }
 void Mixer::starting(void *data, calldata_t *params) {
     // Native Studio transitions begin on the UI thread. The destination is
@@ -441,7 +593,7 @@ void Mixer::starting(void *data, calldata_t *params) {
     auto *t = static_cast<obs_source_t *>(calldata_ptr(params, "source"));
     OBSSourceAutoRelease dst = obs_transition_get_source(t, OBS_TRANSITION_SOURCE_B);
     int bank = m.identify(dst);
-    if (bank >= 0)
+    if (bank >= 0 && m.conflict.isEmpty())
         m.lock(bank);
 }
 bool Mixer::sync() {
@@ -480,7 +632,13 @@ bool Mixer::sync() {
             }
         }
     }
-    bool entering = !route.studio && next.studio;
+    auto oldConflict = conflict, oldWarning = nativeWarning;
+    bool entering = !resuming && !route.studio && next.studio;
+    if (!next.busy) {
+        unlock();
+        conflict.clear();
+        nativeWarning.clear();
+    }
     bool changed = !(next == route);
     route = next;
     if (!route.busy && route.program >= 0) {
@@ -489,6 +647,10 @@ bool Mixer::sync() {
             changed = true;
         }
         changed = read(out, state.program, false) || changed;
+        // On mode entry the operator may have switched or edited either bank.
+        // Never replay a saved draft over the current items.
+        if (resuming)
+            state.fresh = false;
         if (entering && route.duplicate && !route.copies && route.preview == route.program && ready()) {
             following = true;
             if (!state.fresh) {
@@ -497,11 +659,16 @@ bool Mixer::sync() {
                 route.preview = 1 - state.live;
             }
         }
+        if (state.fresh && (!conflict.isEmpty() || !oldConflict.isEmpty())) {
+            state.fresh = false;
+            following = false;
+        }
         if (state.fresh && route.duplicate && !route.copies && following && ready()) {
             // Always carry all independent overlays forward. Wait until OBS
             // has finished swapping Preview before reconciling the other bank.
             state.reset();
             write(1 - state.live, state.preview, state.order());
+            mirrorNative(1 - state.live, out);
             auto target = scene(1 - state.live);
             if (target && pre.Get() != target.Get())
                 obs_frontend_set_current_preview_scene(target);
@@ -515,13 +682,16 @@ bool Mixer::sync() {
         following = false;
     if (!state.scenes[0].isEmpty() && route.studio)
         watchTransitions();
-    if (editable() && !state.fresh) {
+    if (offAir() && !state.fresh) {
         auto target = scene(route.preview);
         changed = read(target, state.preview, true) || changed;
     }
-    return changed;
+    if (!route.busy)
+        resuming = false;
+    return changed || oldConflict != conflict || oldWarning != nativeWarning;
 }
-bool Mixer::editable() const {
+bool Mixer::editable() const { return offAir() && conflict.isEmpty(); }
+bool Mixer::offAir() const {
     return route.studio && route.duplicate && !route.copies && !route.busy &&
            route.preview == 1 - state.live && route.preview != route.program && ready() &&
            !obs_source_active(scene(route.preview));
@@ -549,6 +719,7 @@ void Mixer::setup() {
     OBSSourceAutoRelease previous = obs_frontend_get_current_scene();
     if (previous && identify(previous) < 0)
         state.fallback = obs_source_get_uuid(previous);
+    bool create = !ready();
     for (int i = 0; i < 2; i++) {
         if (scene(i))
             continue;
@@ -565,8 +736,10 @@ void Mixer::setup() {
     following = true;
     if (state.fresh)
         state.reset();
-    resolveInputs();
-    write(1 - state.live, state.preview, state.order());
+    if (create) {
+        resolveInputs();
+        write(1 - state.live, state.preview, state.order());
+    }
     obs_frontend_set_current_preview_scene(scene(1 - state.live));
     sync();
 }
@@ -575,9 +748,10 @@ bool Mixer::stage(const std::function<void(Stack &)> &edit) {
     if (!editable())
         return false;
     error.clear();
+    const auto before = state.order();
     edit(state);
     resolveInputs();
-    write(route.preview, state.preview, state.order());
+    write(route.preview, state.preview, state.order(), before != state.order());
     sync();
     return true;
 }
