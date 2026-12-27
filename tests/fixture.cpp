@@ -217,6 +217,20 @@ void artwork() {
         p.drawText(1159, 70, "Field");
     }
     save("Field");
+    for (QString name : {"Maya Chen", "Jonas Ellis", "Ari Vega"}) {
+        image.fill(Qt::transparent);
+        QPainter p(&image);
+        p.fillRect(64, 562, 320, 98, QColor(14, 22, 33, 242));
+        p.fillRect(64, 562, 7, 98, QColor("#65e6cb"));
+        QFont f;
+        f.setPixelSize(32);
+        f.setBold(true);
+        p.setFont(f);
+        p.setPen(Qt::white);
+        p.drawText(94, 622, name);
+        p.end();
+        save(name);
+    }
 }
 void setup() {
     artwork();
@@ -248,6 +262,8 @@ void setup() {
     cameraId = input("Main camera", "camera");
 #endif
     deckId = input("Presentation", "slides");
+    for (auto name : {"Midnight", "Field", "Jonas Ellis", "Maya Chen", "Ari Vega"})
+        input(name, name);
 
     OBSSourceAutoRelease audio = obs_source_create("plate_signal", "House audio", nullptr, nullptr);
     require(audio, "independent audio");
@@ -373,7 +389,19 @@ template <class T> T *dialog() {
     return nullptr;
 }
 void action(int row, QString key) {
-    click("layer" + QString::number(row));
+    if (key == "source")
+        click("addSource" + QString::number(row));
+    else if (key == "include" || key == "remove")
+        click("layer" + QString::number(row));
+    else {
+        QApplication::processEvents();
+        for (auto *b : window->findChildren<QToolButton *>())
+            if (b->isVisible() && b->objectName().startsWith("shot" + QString::number(row) + "_") &&
+                b->accessibleName().contains("Used in Preview")) {
+                b->customContextMenuRequested(b->rect().center());
+                break;
+            }
+    }
     auto *m = qobject_cast<QMenu *>(QApplication::activePopupWidget());
     require(m, "layer context menu");
     auto *a = m->findChild<QAction *>(key);
@@ -403,9 +431,9 @@ void frame(int row, QString key) {
     d->close();
     QApplication::processEvents();
 }
-void enter(QString id, QString name) {
+void enter(QString id, QString name, int row = 0) {
     if (id == "source")
-        action(0, id);
+        action(row, id);
     else
         click(id);
     auto *d = dialog<QInputDialog>();
@@ -417,27 +445,6 @@ void duplicate(int row, const QString &name) {
     auto *d = dialog<QInputDialog>();
     d->setTextValue(name);
     static_cast<QDialog *>(d)->accept();
-}
-void image(QString name) {
-    action(0, "image");
-    auto *d = dialog<QFileDialog>();
-    d->setDirectory(dir);
-    auto *filename = d->findChild<QLineEdit *>("fileNameEdit");
-    require(filename, "file name field");
-    filename->setText(name + ".png");
-    static_cast<QDialog *>(d)->accept();
-    require(tile(0, name), "image imported");
-}
-void title(QString name, QString detail, int row = 0) {
-    action(row, "title");
-    auto *d = widget<QDialog>("titleEditor");
-    auto *primary = d->findChild<QLineEdit *>("titleName");
-    auto *secondary = d->findChild<QLineEdit *>("titleDetail");
-    auto *save = d->findChild<QPushButton *>("titleSave");
-    require(primary && secondary && save, "title editor fields");
-    primary->setText(name);
-    secondary->setText(detail);
-    save->click();
 }
 int delta(QImage a, QImage b, QRect r = QRect(0, 0, 320, 180)) {
     int total = 0;
@@ -479,7 +486,8 @@ void checkTiles() {
     auto *square = tile(3, "Split camera");
     require(!camera->accessibleName().contains("Used in Preview") &&
                 camera->toolTip().contains("Used in Program") &&
-                square->toolTip().contains("Used in Preview") && !square->toolTip().contains("Used in Program"),
+                square->toolTip().contains("Used in Preview") &&
+                !square->toolTip().contains("Used in Program"),
             "full and split tiles have separate tallies");
     auto red = outline(camera), green = outline(tile(2, "Split slides"));
     require(red.red() > red.green() + 80 && green.green() > green.red() + 70 &&
@@ -870,8 +878,8 @@ void wideView() {
             click("layout0");
             require(delta(canvasTile(3, "Main camera"), a, {12, 16, 240, 116}) < 52,
                     "full transform immediately updates the camera tile");
-            title("Ari Vega", "Product strategist", 1);
-            image("Midnight");
+            enter("source", "Ari Vega", 1);
+            enter("source", "Midnight");
             QTimer::singleShot(650, fade);
         });
     });
@@ -985,17 +993,13 @@ void compareEdit() {
 }
 void editInput() {
     enter("addLayer", "Graphics");
-    click("layer0");
+    click("addSource0");
     auto *m = qobject_cast<QMenu *>(QApplication::activePopupWidget());
     require(m, "source menu");
     auto *add = m->findChild<QAction *>("image_source");
     require(add, "Image in installed sources");
-    auto *types = qobject_cast<QMenu *>(add->parent());
-    require(types, "New Source menu");
-    types->popup(m->mapToGlobal(QPoint(m->width(), 0)));
     QTimer::singleShot(350, [=] {
         screenshot("Plate-Add");
-        types->hide();
         m->hide();
         add->trigger();
         auto *n = dialog<QInputDialog>();
@@ -1058,7 +1062,7 @@ void live() {
 void arrange() {
     click("setup");
     enter("addLayer", "Background");
-    image("Midnight");
+    enter("source", "Midnight");
     require(widget<QPushButton>("saveLayout")->isEnabled(), "new layers participate by default");
     enter("addLayer", "Camera");
     enter("source", "Main camera");
@@ -1087,11 +1091,11 @@ void arrange() {
     click("layout0");
     enter("addLayer", "Lower thirds");
     action(0, "include");
-    title("Jonas Ellis", "Design researcher");
-    title("Maya Chen", "Creative director");
+    enter("source", "Jonas Ellis");
+    enter("source", "Maya Chen");
     enter("addLayer", "Brand");
     action(0, "include");
-    image("Field");
+    enter("source", "Field");
 
     QTimer::singleShot(900, [] {
         require(sample("before").pixelColor(6, 6).green() < 10, "setup leaves original scene live");
@@ -1227,6 +1231,7 @@ void handoff() {
                 widget<QLabel>("plateStatus")->text().contains("Multiple choices") &&
                 obs_sceneitem_visible(jonas) && obs_sceneitem_visible(maya),
             "overlapping choices require reconciliation");
+    screenshot("Plate-Conflict");
     plateMode(false);
     obs_sceneitem_set_visible(maya, false);
     OBSSourceAutoRelease preview = obs_frontend_get_current_preview_scene();
@@ -1343,10 +1348,8 @@ void portable(QString mode) {
     artwork();
     QTimer::singleShot(800, [capture] {
         click("setup");
-        enter("addLayer", "Still");
-        image("slides");
-        enter("addLayer", "Title");
-        title("Maya Chen", "Creative director");
+        dropFile("slides.png");
+        dropFile("Maya Chen.png");
         QTimer::singleShot(800, [capture] {
             take();
             QTimer::singleShot(1100, [capture] {
@@ -1385,7 +1388,12 @@ void audioStep(int step = 0) {
         OBSSourceAutoRelease device = obs_source_create("plate_camera", "Capture", nullptr, nullptr);
         require(clip && device && obs_scene_add(bank, clip) && obs_scene_add(bank, device), "audio inputs");
         obs_source_set_volume(device, .5f);
+        OBSSourceAutoRelease base = obs_source_create("image_source", "Backdrop", nullptr, nullptr);
+        require(base && obs_scene_add(bank, base), "base input");
         enter("addLayer", "Base");
+        require(!widget<QPushButton>("saveLayout")->isEnabled(), "empty layer cannot create a layout");
+        enter("source", "Backdrop");
+        click("visibility0");
         enter("addLayer", "Video");
         enter("source", "Movie");
         enter("saveLayout", "Wide");
@@ -1464,6 +1472,7 @@ void start() {
             b->click();
             OBSSourceAutoRelease bank = obs_get_source_by_name("Plate A");
             require(!bank, "no unsafe setup");
+            screenshot("Guard-" + qEnvironmentVariable("PLATE_SCENES"));
             obs_remove_raw_video_callback(video, nullptr);
             blog(LOG_INFO, "[rehearsal] PASS duplication guard");
             window->close();

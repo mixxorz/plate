@@ -1,8 +1,6 @@
 #include "mixer.hpp"
 #include <QCoreApplication>
-#include <QDir>
-#include <QPainter>
-#include <QSaveFile>
+#include <QFile>
 #include <QThread>
 #include <cmath>
 #include <graphics/matrix4.h>
@@ -25,48 +23,13 @@ QSize canvas() {
     obs_get_video_info(&v);
     return {int(v.base_width), int(v.base_height)};
 }
-bool storeGraphic(const Choice &c, const QImage &image) {
-    if (image.isNull() || !QDir().mkpath(graphicsPath()))
-        return false;
-    QSaveFile f(file(c));
-    return f.open(QIODevice::WriteOnly) && image.save(&f, "PNG") && f.commit();
-}
-// Keep transparent margins. They determine the position of titles and logos.
-QImage graphicTile(const Choice &c) {
-    QImage image(file(c));
-    if (image.isNull())
-        return {};
-    return image.scaled(320, 320, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-}
-QImage nameplate(const Choice &c) {
-    QImage image(1920, 1080, QImage::Format_ARGB32_Premultiplied);
-    image.fill(Qt::transparent);
-    QPainter p(&image);
-    QFont name, sub;
-    name.setPixelSize(48);
-    name.setBold(true);
-    sub.setPixelSize(30);
-    QFontMetrics a(name), b(sub);
-    int w = qBound(456, qMax(a.horizontalAdvance(c.name), b.horizontalAdvance(c.subtitle)) + 100, 1600);
-    int h = c.subtitle.isEmpty() ? 100 : 146;
-    int y = 990 - h;
-    p.fillRect(96, y, w, h, QColor(14, 22, 33, 242));
-    p.fillRect(96, y, 10, h, QColor("#65e6cb"));
-    p.setFont(name);
-    p.setPen(Qt::white);
-    p.drawText(142, y + 66, a.elidedText(c.name, Qt::ElideRight, w - 82));
-    p.setFont(sub);
-    p.setPen(QColor("#acced7"));
-    p.drawText(144, y + 111, b.elidedText(c.subtitle, Qt::ElideRight, w - 82));
-    return image;
-}
-
-// A reference has no audio output or active audio children. OBS owns every
-// transform. Only audio-bearing inputs and portable PNGs need this adapter.
+// Earlier collections used silent video references and local PNGs.
+// Keep their existing scene items and paths without creating new assets.
 namespace {
 constexpr auto videoId = "plate_video";
 struct Video {
     OBSSource input;
+    bool graphic = false;
     void bind(obs_data_t *settings) {
         if (input)
             return;
@@ -76,11 +39,11 @@ struct Video {
                 return;
             Choice c;
             c.id = asset;
-            if (!QFile::exists(file(c)))
-                return;
-            OBSDataAutoRelease opts = obs_data_create();
-            obs_data_set_string(opts, "file", file(c).toUtf8());
-            OBSSourceAutoRelease s = obs_source_create_private("image_source", "Plate graphic", opts);
+            graphic = true;
+            // Use a default so unchanged portable PNGs still resolve relative
+            // to a new profile. Only an explicit file change stores a path.
+            obs_data_set_default_string(settings, "file", file(c).toUtf8());
+            OBSSourceAutoRelease s = obs_source_create_private("image_source", "Plate graphic", settings);
             input = s.Get();
         } else {
             OBSSourceAutoRelease s = obs_get_source_by_uuid(obs_data_get_string(settings, "input"));
@@ -230,6 +193,14 @@ void registerVideo() {
     };
     // OBS loads sources in two passes, so the input can follow its reference.
     i.load = [](void *p, obs_data_t *d) { static_cast<Video *>(p)->bind(d); };
+    i.get_properties = [](void *p) -> obs_properties_t * {
+        auto *v = static_cast<Video *>(p);
+        return v && v->graphic && original(p) ? obs_source_properties(original(p)) : nullptr;
+    };
+    i.update = [](void *p, obs_data_t *settings) {
+        if (static_cast<Video *>(p)->graphic && original(p))
+            obs_source_update(original(p), settings);
+    };
     i.destroy = [](void *p) { delete static_cast<Video *>(p); };
     i.get_width = [](void *p) {
         auto *s = original(p);
@@ -272,8 +243,7 @@ void Mixer::resolveInputs(bool create) {
                     }
                     continue;
                 }
-            } else if (!QFile::exists(file(c)))
-                missing << c.name;
+            }
             const auto ref = asset ? c.asset() : c.source;
             auto v = visuals.value(c.id);
             if (!v || obs_source_removed(v))
@@ -286,6 +256,12 @@ void Mixer::resolveInputs(bool create) {
                 v = video.Get();
             }
             if (v) {
+                if (asset) {
+                    originals[c.id] = v;
+                    OBSDataAutoRelease d = obs_source_get_settings(v);
+                    if (!QFile::exists(obs_data_get_string(d, "file")))
+                        missing << c.name;
+                }
                 shared[ref] = v;
                 next[c.id] = v;
             }

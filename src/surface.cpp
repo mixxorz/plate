@@ -5,11 +5,8 @@
 #include <QDialogButtonBox>
 #include <QDockWidget>
 #include <QDropEvent>
-#include <QFileDialog>
-#include <QFormLayout>
-#include <QImageReader>
+#include <QFileInfo>
 #include <QInputDialog>
-#include <QLineEdit>
 #include <QMainWindow>
 #include <QMenu>
 #include <QMessageBox>
@@ -19,6 +16,7 @@
 #include <QSignalBlocker>
 #include <QToolButton>
 #include <QToolTip>
+#include <algorithm>
 #include <obs-frontend-api.h>
 #include <type_traits>
 
@@ -57,6 +55,12 @@ template <class Base> class Tally final : public Base {
         this->setToolTip(description);
     }
 };
+QAction *menuAction(QMenu *menu, const QString &key, const QString &text, std::function<void()> run) {
+    auto *a = menu->addAction(text);
+    a->setObjectName(key);
+    QObject::connect(a, &QAction::triggered, menu, std::move(run));
+    return a;
+}
 QPushButton *optionsButton(const QString &name) {
     auto *button = new QPushButton;
     button->setProperty("themeID", "menuIconSmall"); // OBS 30
@@ -136,7 +140,7 @@ Surface::Surface() {
     mode->setObjectName("plateMode");
     mode->setCheckable(true);
     connect(mode, &QAction::toggled, this, &Surface::setMode);
-    auto *label = new QLabel("Size");
+    thumbnailLabel = new QLabel("Thumbnails");
     thumbnailSize = new QSlider(Qt::Horizontal);
     thumbnailSize->setRange(Stack::minScale, Stack::maxScale);
     thumbnailSize->setMaximumWidth(150);
@@ -144,8 +148,8 @@ Surface::Surface() {
     thumbnailSize->setObjectName("thumbnailSize");
     thumbnailSize->setAccessibleName("Thumbnail size");
     thumbnailSize->setToolTip("Resize shot thumbnails in Plate Layers");
-    label->setBuddy(thumbnailSize);
-    layers.bar->addWidget(label);
+    thumbnailLabel->setBuddy(thumbnailSize);
+    layers.bar->addWidget(thumbnailLabel);
     layers.bar->addWidget(thumbnailSize, 2);
     connect(thumbnailSize, &QSlider::valueChanged, this, [this](int scale) {
         if (!mix)
@@ -173,6 +177,8 @@ Surface::Surface() {
 // Do not take ownership of OBS's scene list or source model. They must
 // remain connected to the canvas and retain their original QObject parents.
 bool Surface::eventFilter(QObject *object, QEvent *event) {
+    if (object == layers.root && (event->type() == QEvent::Show || event->type() == QEvent::Hide))
+        refresh = true;
     if (mix && (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove ||
                 event->type() == QEvent::Drop)) {
         auto *drop = static_cast<QDropEvent *>(event);
@@ -442,6 +448,10 @@ void Surface::draw() {
     const auto &s = mix->state;
     auto r = mix->route;
     bool enabled = mix->editable() && unavailable.isEmpty();
+    layers.add->setVisible(configured);
+    layouts.add->setVisible(configured);
+    thumbnailSize->setVisible(!s.layers.isEmpty());
+    thumbnailLabel->setVisible(!s.layers.isEmpty());
     layers.add->setEnabled(enabled);
     {
         QSignalBlocker block(thumbnailSize);
@@ -450,14 +460,17 @@ void Surface::draw() {
         thumbnailSize->setAccessibleDescription(
             QString("%1 × %2 pixels").arg(16 * s.thumbnailScale).arg(9 * s.thumbnailScale));
     }
-    bool hasLayers = !s.memory().isEmpty();
+    const bool hasLayers = !s.memory().isEmpty();
+    const bool held = std::any_of(s.layers.begin(), s.layers.end(),
+                                  [](const Layer &l) { return l.independent && !l.choices.isEmpty(); });
     layouts.add->setEnabled(enabled && hasLayers);
     QString info = message;
     layers.status->setObjectName("plateStatus");
     layers.status->setTextFormat(Qt::PlainText);
     layouts.status->setTextFormat(Qt::PlainText);
     if (!unavailable.isEmpty())
-        info = "Unsupported Plate data. Saved configuration preserved.";
+        info = "Cannot read this Plate version. Turn off Plate Mode and check for an update. Your data is "
+               "unchanged.";
     else if (!mix->conflict.isEmpty())
         info = mix->conflict + " Check Sources with Plate Mode off.";
     else if (!mix->missingNative.isEmpty())
@@ -465,7 +478,7 @@ void Surface::draw() {
     else if (!mix->warning.isEmpty())
         info = mix->warning;
     else if (!r.studio)
-        info = "Enable Studio Mode to edit Preview.";
+        info = "Use Studio Mode to stage changes before taking them live.";
     else if (r.busy)
         info = "Waiting for a stable Program.";
     else if (!r.duplicate)
@@ -473,34 +486,34 @@ void Surface::draw() {
     else if (r.copies)
         info = "Turn off Duplicate Sources in Studio Mode options and restart OBS before staging.";
     else if (!configured)
-        info = "Set up Plate in Preview. Audio follows visible inputs on Program.";
+        info = "Set up two OBS scenes for Preview and Program. Your current scene stays on air.";
     else if (!enabled)
         info = "Start Plate in Preview to edit layers.";
     else if (!mix->nativeWarning.isEmpty())
         info = mix->nativeWarning;
     else if (s.layers.isEmpty())
-        info = "Drop an image or video here, or choose Add Layer → Add Source.";
+        info = "Drop an image or video here, or start with Add Layer.";
     layers.status->setText(info);
     layers.status->setVisible(!info.isEmpty());
-    QString hint = mix->warning;
+    QString hint = unavailable.isEmpty() ? mix->warning : info;
     if (hint.isEmpty()) {
         if (!enabled)
-            hint = "Use Plate Layers to prepare Preview.";
-        else if (s.layers.isEmpty())
+            hint = "Start in Plate Layers.";
+        else if (!hasLayers && !held)
             hint = "Add sources in Plate Layers, then save Preview as a layout.";
         else if (!hasLayers)
-            hint = "All layers are held across layouts. Choose which ones layouts should recall.";
+            hint = "Choose which held layers to include in layouts.";
         else if (s.presets.isEmpty())
-            hint = "Save the tiles selected in Preview. Click a layout to cue those tiles again.";
+            hint = "Save the current tile selections. Click a layout to recall them in Preview.";
     }
     layouts.status->setText(hint);
     layouts.status->setVisible(!hint.isEmpty());
-    if (enabled && !hasLayers && !s.layers.isEmpty()) {
+    if (enabled && !hasLayers && held) {
         auto *choose = new QPushButton("Choose Layers…");
         list->addWidget(choose);
         connect(choose, &QPushButton::clicked, this, &Surface::chooseLayers);
     }
-    if (layers.root->visibleRegion().isEmpty() && unavailable.isEmpty()) {
+    if (!layers.root->isVisible() && unavailable.isEmpty()) {
         auto *open = new QPushButton("Show Layers");
         list->addWidget(open);
         connect(open, &QPushButton::clicked, this, [this] {
@@ -525,7 +538,7 @@ void Surface::draw() {
                 draw();
             }
         });
-    } else if ((!configured || !enabled) && unavailable.isEmpty() && mix->conflict.isEmpty()) {
+    } else if ((!configured || (!enabled && !r.busy)) && unavailable.isEmpty() && mix->conflict.isEmpty()) {
         auto *create = new QPushButton(configured ? "Start Plate Preview" : "Set Up Plate");
         create->setObjectName("setup");
         create->setEnabled(r.duplicate && !r.copies && !r.busy);
@@ -591,7 +604,8 @@ void Surface::draw() {
         eye->setProperty("visibilityCheckBox", true); // OBS 30
         eye->setProperty("class", "checkbox-icon indicator-visibility");
         eye->setObjectName("visibility" + QString::number(row));
-        eye->setAccessibleName("Show " + l.name + " in Preview");
+        eye->setAccessibleName(cue.visible ? "Hide " + l.name + " in Preview"
+                                           : "Show " + l.name + " in Preview");
         eye->setToolTip(eye->accessibleName());
         eye->setChecked(cue.visible);
         eye->setEnabled(!l.choices.isEmpty());
@@ -615,11 +629,25 @@ void Surface::draw() {
             order->add(name);
         }
         line->addWidget(name);
-        auto *options = l.choices.isEmpty() ? new QPushButton("Add Source…") : optionsButton(l.name);
+        auto *options = optionsButton(l.name);
         options->setObjectName("layer" + QString::number(row));
         line->addWidget(options);
         connect(options, &QPushButton::clicked, this,
                 [=] { layerMenu(id, options->mapToGlobal(options->rect().bottomLeft())); });
+        auto *add = new QPushButton;
+        if (l.choices.isEmpty()) {
+            add->setText("Add Source");
+        } else {
+            add->setProperty("themeID", "addIconSmall"); // OBS 30
+            add->setProperty("class", "icon-plus");
+            add->setFixedWidth(28);
+        }
+        add->setObjectName("addSource" + QString::number(row));
+        add->setAccessibleName("Add Source to " + l.name);
+        add->setToolTip(add->accessibleName());
+        line->addWidget(add);
+        connect(add, &QPushButton::clicked, this,
+                [=] { sourceMenu(id, add->mapToGlobal(add->rect().bottomLeft())); });
         if (l.collapsed) {
             const auto next = preview ? preview->value(id) : cue;
             const auto live = program ? program->value(id) : Cue{};
@@ -656,14 +684,7 @@ void Surface::draw() {
                 new Reorder(body, layers.scroll, Qt::Horizontal,
                             [this, id, bank = r.preview](int from, int to) { reorder(bank, id, from, to); });
         for (const auto &choice : l.choices) {
-            QString key = choice.source.isEmpty() ? choice.id : choice.source;
-            if (choice.source.isEmpty() && !cache.contains(key)) {
-                auto image = graphicTile(choice);
-                auto item = mix->item(choice.id);
-                auto *v = item ? obs_sceneitem_get_source(item) : nullptr;
-                cache[key] = {image, v ? QSize(int(obs_source_get_width(v)), int(obs_source_get_height(v)))
-                                       : image.size()};
-            }
+            const auto key = choice.source.isEmpty() ? choice.asset() : choice.source;
             auto selected = [&](const Bus *m) {
                 if (!m)
                     return false;
@@ -688,6 +709,7 @@ void Surface::draw() {
                 btn->setToolTip(btn->toolTip() + " · Drag to reorder tiles");
                 shots->add(btn);
             }
+            btn->setToolTip(btn->toolTip() + " · Right-click for tile options");
             btn->setAutoRaise(true);
             auto *body = new QVBoxLayout(btn);
             body->setContentsMargins(5, 4, 5, 4);
@@ -715,7 +737,7 @@ void Surface::draw() {
             });
             btn->setContextMenuPolicy(Qt::CustomContextMenu);
             connect(btn, &QWidget::customContextMenuRequested, this,
-                    [=, key = choice.id](QPoint pt) { layerMenu(id, btn->mapToGlobal(pt), key); });
+                    [=, key = choice.id](QPoint pt) { tileMenu(id, btn->mapToGlobal(pt), key); });
         }
         line->addStretch();
     }
@@ -767,7 +789,50 @@ void Surface::draw() {
     }
     layouts.scroll->setWidget(list->parentWidget());
 }
-void Surface::layerMenu(QString id, QPoint point, QString choice) {
+void Surface::sourceMenu(QString id, QPoint point) {
+    auto *m = new QMenu(layers.root);
+    m->setAttribute(Qt::WA_DeleteOnClose);
+    editor = m;
+    QMap<QString, QString> names;
+    obs_enum_sources(
+        [](void *opaque, obs_source_t *src) {
+            if (supported(src))
+                (*static_cast<QMap<QString, QString> *>(
+                    opaque))[QString::fromUtf8(obs_source_get_name(src))] =
+                    QString::fromUtf8(obs_source_get_uuid(src));
+            return true;
+        },
+        &names);
+    if (!names.isEmpty()) {
+        auto *reuse = m->addAction("Add Existing Source…", this, [=] {
+            auto *d = new QInputDialog(layers.root);
+            editor = d;
+            d->setAttribute(Qt::WA_DeleteOnClose);
+            d->setWindowTitle("Add Existing Source");
+            d->setLabelText("Choose a source. Properties, filters and audio are shared.");
+            d->setComboBoxItems(names.keys());
+            connect(d, &QInputDialog::textValueSelected, this, [=](QString n) {
+                if (names.contains(n))
+                    addChoice(id, {n, names.value(n)});
+            });
+            d->open();
+        });
+        reuse->setObjectName("source");
+        m->addSeparator();
+    }
+    QList<QPair<QString, QString>> types;
+    const char *type = nullptr;
+    for (size_t j = 0; obs_enum_input_types(j, &type); ++j)
+        if (supportedType(type))
+            types.emplaceBack(obs_source_get_display_name(type), type);
+    std::sort(types.begin(), types.end());
+    for (const auto &entry : types) {
+        auto *a = m->addAction(entry.first, this, [=] { createSource(id, entry.second, entry.first); });
+        a->setObjectName(entry.second);
+    }
+    m->popup(point);
+}
+void Surface::tileMenu(QString id, QPoint point, QString choice) {
     if (!mix)
         return;
     auto &s = mix->state;
@@ -777,32 +842,28 @@ void Surface::layerMenu(QString id, QPoint point, QString choice) {
     auto *m = new QMenu(layers.root);
     m->setAttribute(Qt::WA_DeleteOnClose);
     editor = m;
-    auto action = [&](QString key, QString text, std::function<void()> run) {
-        auto *a = m->addAction(text);
-        a->setObjectName(key);
-        connect(a, &QAction::triggered, this, run);
-        return a;
-    };
-    auto *types = m->addMenu("New Source");
-    const char *type = nullptr;
-    for (size_t j = 0; obs_enum_input_types(j, &type); ++j) {
-        if (!supportedType(type))
-            continue;
-        QString label = obs_source_get_display_name(type);
-        auto *a = types->addAction(label);
-        a->setObjectName(type);
-        connect(a, &QAction::triggered, this, [=, kind = QString(type)] { createSource(id, kind, label); });
-    }
-    action("source", "Add Existing Source…", [=] { pickSource(id); });
-    action("image", "Import Image…", [=] { pickImage(id); });
-    action("title", "New Lower Third…", [=] { title(id); });
-    m->addSeparator();
+    m->setToolTipsVisible(true);
     auto selected = s.preview.value(id);
-    if (choice.isEmpty())
-        choice = selected.choice;
     if (auto *ch = s.layers.at(i).find(choice)) {
-        m->addSection(ch->name);
-        auto *duplicate = action("duplicate", "Duplicate Tile…", [=, label = ch->name] {
+        const bool staged = selected.visible && choice == selected.choice;
+        menuAction(m, "geometry", staged ? "Edit Transform…" : "Edit Transform (select in Preview)", [=] {
+            if (!mix)
+                return;
+            mix->sync();
+            if (!mix->editable())
+                return;
+            mix->select(choice);
+            if (auto it = mix->item(choice))
+                obs_frontend_open_sceneitem_edit_transform(it);
+        })->setEnabled(staged);
+        if (auto src = mix->choices().value(choice)) {
+            menuAction(m, "properties", "Properties…", [=] { sourceDialog(choice, "properties"); });
+            menuAction(m, "filters", "Filters…", [=] { sourceDialog(choice, "filters"); });
+            if (obs_source_get_output_flags(src) & OBS_SOURCE_INTERACTION)
+                menuAction(m, "interact", "Interact…", [=] { sourceDialog(choice, "interact"); });
+        }
+        m->addSeparator();
+        auto *duplicate = menuAction(m, "duplicate", "Duplicate Tile…", [=, label = ch->name] {
             ask("New tile name (same source, separate framing)", label + " copy", [=](QString n) {
                 editLayer(id, [&](Layer &l, Cue &cue) {
                     if (auto *base = l.find(choice)) {
@@ -817,7 +878,7 @@ void Surface::layerMenu(QString id, QPoint point, QString choice) {
             });
         });
         duplicate->setToolTip("Reuse this OBS source with separate positioning and crop.");
-        action("renameTile", "Rename Tile…", [=, label = ch->name] {
+        menuAction(m, "renameTile", "Rename Tile…", [=, label = ch->name] {
             ask("Tile name", label, [=](QString n) {
                 editLayer(id, [&](Layer &l, Cue &) {
                     for (auto &c : l.choices)
@@ -826,26 +887,14 @@ void Surface::layerMenu(QString id, QPoint point, QString choice) {
                 });
             });
         });
-        action("geometry", "Edit Transform…", [=] {
-            if (!mix)
-                return;
-            mix->sync();
-            if (!mix->editable())
-                return;
-            mix->select(choice);
-            if (auto it = mix->item(choice))
-                obs_frontend_open_sceneitem_edit_transform(it);
-        })->setEnabled(selected.visible && choice == selected.choice);
-        if (auto src = mix->choices().value(choice)) {
-            action("properties", "Source Properties…", [=] { sourceDialog(choice, "properties"); });
-            action("filters", "Source Filters…", [=] { sourceDialog(choice, "filters"); });
-            if (obs_source_get_output_flags(src) & OBS_SOURCE_INTERACTION)
-                action("interact", "Interact…", [=] { sourceDialog(choice, "interact"); });
-        }
-        bool used = s.program.value(id).visible && s.program.value(id).choice == choice;
-        for (auto &p : s.presets)
-            used |= p.layout.value(id) == choice;
-        auto *remove = action("removeChoice", "Remove Tile…", [=, label = ch->name] {
+        const bool live = s.program.value(id).visible && s.program.value(id).choice == choice;
+        QString layout;
+        for (const auto &p : s.presets)
+            if (p.layout.value(id) == choice) {
+                layout = p.name;
+                break;
+            }
+        auto *remove = menuAction(m, "removeChoice", "Remove Tile…", [=, label = ch->name] {
             confirmRemoval("Remove tile “" + label + "” from this layer?", [=](Stack &stack) {
                 for (auto &l : stack.layers)
                     if (l.id == id) {
@@ -857,19 +906,32 @@ void Surface::layerMenu(QString id, QPoint point, QString choice) {
                     }
             });
         });
-        remove->setEnabled(!used);
-        if (used) {
-            remove->setText("Remove Tile (in use)");
-            remove->setToolTip("Take it off Program and replace saved layouts first.");
+        if (live || !layout.isEmpty()) {
+            remove->setEnabled(false);
+            remove->setText(live ? "Remove Tile (on Program)" : "Remove Tile (used by layout)");
+            remove->setToolTip(live ? "Take this tile off Program first."
+                                    : "Update or remove layout “" + layout + "” first.");
         }
-        m->addSeparator();
     }
-    auto *include = action("include", "Hold Across Layouts",
-                           [=] { editLayer(id, [](Layer &l, Cue &) { l.independent = !l.independent; }); });
+    m->popup(point);
+}
+void Surface::layerMenu(QString id, QPoint point) {
+    if (!mix)
+        return;
+    auto &s = mix->state;
+    int i = s.order().indexOf(id);
+    if (i < 0)
+        return;
+    auto *m = new QMenu(layers.root);
+    m->setAttribute(Qt::WA_DeleteOnClose);
+    editor = m;
+    auto *include = menuAction(m, "include", "Hold Across Layouts", [=] {
+        editLayer(id, [](Layer &l, Cue &) { l.independent = !l.independent; });
+    });
     include->setCheckable(true);
     include->setChecked(s.layers.at(i).independent);
     m->addSeparator();
-    action("rename", "Rename Layer…", [=, name = s.layers.at(i).name] {
+    menuAction(m, "rename", "Rename Layer…", [=, name = s.layers.at(i).name] {
         ask("Layer name", name, [=](QString n) { editLayer(id, [&](Layer &l, Cue &) { l.name = n; }); });
     });
     auto move = [=](int by) {
@@ -879,13 +941,13 @@ void Surface::layerMenu(QString id, QPoint point, QString choice) {
                 s.layers.move(from, from + by);
         });
     };
-    action("up", "Move Up", [=] { move(-1); })->setEnabled(i > 0);
-    action("down", "Move Down", [=] { move(1); })->setEnabled(i + 1 < s.layers.size());
-    action("remove", s.program.value(id).visible ? "Remove Layer (on Program)" : "Remove Layer…",
-           [=, label = s.layers.at(i).name] {
-               confirmRemoval("Remove layer “" + label + "” and its tiles from all layouts?",
-                              [=](Stack &s) { s.erase(id); });
-           })
+    menuAction(m, "up", "Move Up", [=] { move(-1); })->setEnabled(i > 0);
+    menuAction(m, "down", "Move Down", [=] { move(1); })->setEnabled(i + 1 < s.layers.size());
+    menuAction(m, "remove", s.program.value(id).visible ? "Remove Layer (on Program)" : "Remove Layer…",
+               [=, label = s.layers.at(i).name] {
+                   confirmRemoval("Remove layer “" + label + "” and its tiles from all layouts?",
+                                  [=](Stack &s) { s.erase(id); });
+               })
         ->setEnabled(!s.program.value(id).visible);
     m->popup(point);
 }
@@ -921,7 +983,7 @@ void Surface::createSource(QString id, QString type, QString label) {
             break;
         name = label + " " + QString::number(n);
     }
-    ask("New " + label + " source name", name, [=](QString n) {
+    ask("New source name (" + label + ")", name, [=](QString n) {
         if (!mix)
             return;
         mix->sync();
@@ -935,7 +997,7 @@ void Surface::createSource(QString id, QString type, QString label) {
         }
         OBSSourceAutoRelease src = obs_source_create(type.toUtf8(), n.toUtf8(), nullptr, nullptr);
         if (!supported(src)) {
-            message = "Could not create " + n;
+            message = "Could not create “" + n + "”. Check the OBS log for details.";
             draw();
             return;
         }
@@ -957,7 +1019,7 @@ void Surface::sourceDialog(QString key, QString action) {
         if (!mix || result != QMessageBox::Open)
             return;
         auto src = mix->choices().value(key);
-        if (!supported(src))
+        if (!src || obs_source_removed(src))
             return;
         if (action == "properties")
             obs_frontend_open_source_properties(src);
@@ -972,6 +1034,7 @@ void Surface::confirmRemoval(QString question, std::function<void(Stack &)> remo
     auto *d = new QMessageBox(QMessageBox::Question, "Plate", question,
                               QMessageBox::Yes | QMessageBox::Cancel, layers.root);
     d->setTextFormat(Qt::PlainText);
+    d->button(QMessageBox::Yes)->setText("Remove");
     d->setDefaultButton(QMessageBox::Cancel);
     d->setAttribute(Qt::WA_DeleteOnClose);
     editor = d;
@@ -993,6 +1056,12 @@ void Surface::ask(QString title, QString value, std::function<void(QString)> don
             done(n.trimmed());
     });
     d->open();
+    if (auto *box = d->findChild<QDialogButtonBox *>()) {
+        auto *ok = box->button(QDialogButtonBox::Ok);
+        ok->setEnabled(!value.trimmed().isEmpty());
+        connect(d, &QInputDialog::textValueChanged, ok,
+                [ok](const QString &n) { ok->setEnabled(!n.trimmed().isEmpty()); });
+    }
 }
 void Surface::addChoice(QString id, Choice c) {
     stage([&](Stack &s) {
@@ -1021,34 +1090,6 @@ void Surface::addChoice(QString id, Choice c) {
     });
     if (mix)
         mix->select(c.id);
-}
-void Surface::pickSource(QString id) {
-    QMap<QString, QString> names;
-    obs_enum_sources(
-        [](void *opaque, obs_source_t *src) {
-            if (supported(src))
-                (*static_cast<QMap<QString, QString> *>(
-                    opaque))[QString::fromUtf8(obs_source_get_name(src))] =
-                    QString::fromUtf8(obs_source_get_uuid(src));
-            return true;
-        },
-        &names);
-    if (names.isEmpty()) {
-        message = "Use New Source to create a video input.";
-        draw();
-        return;
-    }
-    auto *d = new QInputDialog(layers.root);
-    editor = d;
-    d->setAttribute(Qt::WA_DeleteOnClose);
-    d->setWindowTitle("Reuse OBS input");
-    d->setLabelText("Reuse an OBS source with its current mixer settings.");
-    d->setComboBoxItems(names.keys());
-    connect(d, &QInputDialog::textValueSelected, this, [this, id, names](QString n) {
-        if (names.contains(n))
-            addChoice(id, {n, names.value(n)});
-    });
-    d->open();
 }
 void Surface::chooseLayers() {
     if (!mix)
@@ -1118,7 +1159,7 @@ void Surface::dropFiles(const QStringList &paths, const QPoint &pos) {
         OBSSourceAutoRelease source =
             obs_source_create(movie ? "ffmpeg_source" : "image_source", name.toUtf8(), data, nullptr);
         if (!source || (!movie && (!obs_source_get_width(source) || !obs_source_get_height(source)))) {
-            message = "Cannot open " + file.fileName();
+            message = "Cannot open “" + file.fileName() + "”. Check the file and format.";
             draw();
             continue;
         }
@@ -1126,64 +1167,5 @@ void Surface::dropFiles(const QStringList &paths, const QPoint &pos) {
         addChoice(target, c);
     }
     obs_frontend_save();
-}
-void Surface::pickImage(QString id) {
-    auto *d =
-        new QFileDialog(layers.root, "Import still image", {}, "Images (*.png *.jpg *.jpeg *.webp *.bmp)");
-    d->setOption(QFileDialog::DontUseNativeDialog);
-    editor = d;
-    d->setAttribute(Qt::WA_DeleteOnClose);
-    d->setFileMode(QFileDialog::ExistingFile);
-    connect(d, &QFileDialog::fileSelected, this, [this, id](QString path) {
-        QImageReader reader(path);
-        reader.setAutoTransform(true);
-        Choice c{QFileInfo(path).completeBaseName()};
-        if (storeGraphic(c, reader.read()))
-            addChoice(id, c);
-        else {
-            message = "Could not read or save image";
-            draw();
-        }
-    });
-    d->open();
-}
-void Surface::title(QString id) {
-    auto *d = new QDialog(layers.root);
-    editor = d;
-    d->setAttribute(Qt::WA_DeleteOnClose);
-    d->setWindowTitle("New lower third");
-    auto *form = new QFormLayout(d);
-    auto *name = new QLineEdit, *detail = new QLineEdit;
-    d->setObjectName("titleEditor");
-    name->setObjectName("titleName");
-    detail->setObjectName("titleDetail");
-    name->setMinimumWidth(280);
-    auto &s = mix->state;
-    for (auto &l : s.layers)
-        if (l.id == id)
-            if (auto *c = l.find((s.fresh ? s.program : s.preview).value(id).choice); c && c->title) {
-                name->setText(c->name);
-                detail->setText(c->subtitle);
-            }
-    form->addRow("Name", name);
-    form->addRow("Detail", detail);
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-    buttons->button(QDialogButtonBox::Ok)->setObjectName("titleSave");
-    form->addRow(buttons);
-    connect(buttons, &QDialogButtonBox::rejected, d, &QDialog::reject);
-    connect(buttons, &QDialogButtonBox::accepted, d, [this, id, d, name, detail] {
-        Choice c{name->text().trimmed(), {}, detail->text().trimmed()};
-        if (c.name.isEmpty())
-            return;
-        c.title = true;
-        if (storeGraphic(c, nameplate(c)))
-            addChoice(id, c);
-        else {
-            message = "Could not save title";
-            draw();
-        }
-        d->accept();
-    });
-    d->open();
 }
 } // namespace plate

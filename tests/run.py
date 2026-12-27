@@ -243,3 +243,16 @@ if __name__ == "__main__":
                 shutil.copytree(original / graphics, target / graphics)
         env.update(PLATE_REHEARSAL=str(home), PLATE_PORTABLE=mode)
         run_obs(target, [obs], obs.parent.parent, env, home, mode)
+        if mode == "prepare":
+            # Recreate the previous review format without shipping an image generator.
+            saved = json.loads((original / scene).read_text())
+            stack = json.loads(saved["modules"]["plate"])
+            (original / graphics).mkdir(parents=True, exist_ok=True)
+            for layer in stack["layers"]:
+                tile, = layer["choices"]
+                source, = [s for s in saved["sources"] if s["uuid"] == tile["source"]]
+                shutil.copy2(source["settings"]["file"], original / graphics / (tile["id"] + ".png"))
+                source.update(id="plate_video", versioned_id="plate_video", settings={"asset": tile["id"]})
+                tile.update(source="", title=layer["name"] == "Maya Chen")
+            saved["modules"]["plate"] = json.dumps(stack)
+            (original / scene).write_text(json.dumps(saved))

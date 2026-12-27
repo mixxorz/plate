@@ -1,6 +1,5 @@
 #pragma once
 #include "stack.hpp"
-#include <QImage>
 #include <QSet>
 #include <QTransform>
 #include <functional>
@@ -10,9 +9,6 @@ QSize canvas();
 bool supported(obs_source_t *);
 bool supportedType(const char *);
 void registerVideo();
-bool storeGraphic(const Choice &, const QImage &);
-QImage graphicTile(const Choice &);
-QImage nameplate(const Choice &);
 struct Routing {
     int program = -1, preview = -1;
     bool studio = false, busy = true, duplicate = false, copies = false;

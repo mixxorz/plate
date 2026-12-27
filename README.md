@@ -9,11 +9,11 @@ Review build. Rehearse with a separate scene collection before going on air.
 1. Choose a regular OBS scene as your fallback. Keep always-on audio on a global OBS input or a visible held layer. A mic confined to your old scene will stop when you switch away. Keep one route per signal.
 2. Enable **Studio Mode** with **Duplicate Scene** enabled. Leave **Duplicate Sources** off to share devices and keep one source identity. After changing this option, restart OBS so the saved settings match. Show **Scenes** and **Sources** in the Docks menu. Choose **Tools → Plate Mode**. Scenes becomes **Plate Layouts** and Sources becomes **Plate Layers**. Widen Sources if needed.
 3. Click **Set Up Plate** in Layers. Plate adds two ordinary scenes, selects one in Preview and manages the pair automatically. Their names appear above the monitors. Leave their contents and transition settings under Plate’s control.
-4. Drop an image or movie on Preview to create a layer, or on a layer to add a tile. Alternatively choose **Add Layer**, then **Add Source → New Source**. Pick an installed video input, give it a name and set it up in OBS Properties. **Add Existing Source** reuses a source by UUID. New layers go on top.
+4. Drop an image or movie on Preview to create a layer, or on a layer to add a tile. Alternatively choose **Add Layer**, then **Add Source** (or **+** on a populated layer). Pick an installed video input, give it a name and set it up in OBS Properties. **Add Existing Source** reuses a source by UUID. New layers go on top.
 5. Click a shot to select its actual item in Preview. Drag the handles, Alt-drag (Option on Mac) to crop or use **Edit Transform**. The eye toggles visibility. Right-click a shot for its options. Prepare as many changes as needed.
 6. Use the native **Transition**, **Cut** or **Fade** buttons. Plate locks the destination during the transition and prepares the next Preview from Program. Use **Preview Original** and a native transition to return to your fallback. Closing a dock does not change Program.
 
-Use the arrow beside a layer to collapse its thumbnails. The selected shot and any different live shot remain visible by name. The **Size** slider adjusts thumbnails across the dock. Both preferences are saved with the scene collection and leave Preview and Program unchanged.
+Use the arrow beside a layer to collapse its thumbnails. The selected shot and any different live shot remain visible by name. The **Thumbnails** slider adjusts thumbnails across the dock. Both preferences are saved with the scene collection and leave Preview and Program unchanged.
 
 Drag a **layer name** up or down to change the stacking order in Preview. The top layer draws last. Use **Move Up** or **Move Down** from the layer menu for the same result. Drag a **shot** left or right within its layer to arrange the choices without selecting one. Release outside the dock to cancel. Layouts keep their shot references when either list moves.
 
@@ -30,7 +30,7 @@ Enabling Plate reads the current items. If Preview is outside Plate or on the Pr
 - Nested scenes, groups, submixes and repeated native references can’t be safely matched this way. They pause Plate editing. Use Plate tiles for multiple framings of the same input. For a one-off setup, use an ordinary OBS scene.
 - OBS has no public API for replacing built-in dock contents. Plate checks for the Qt docks named `scenesDock` and `sourcesDock`, then covers their original contents without replacing the widgets. If either dock is unavailable, Plate Mode stays off.
 
-## Layouts and graphics
+## Tiles and layouts
 
 A **tile** pairs an OBS input with its own position, size, crop and other scene item settings. Right-click it and choose **Duplicate Tile** for another framing of the same input. Rename either tile without renaming the source. Editing a tile in Preview updates every layout that selects it. The picture already on Program stays as it was until the next transition.
 
@@ -40,7 +40,7 @@ New layers participate by default. Check **⋮ → Hold Across Layouts** for ove
 
 For example, save **Camera** with a full camera and the slides layer hidden. Duplicate the camera tile as **Inset** and the slides tile as **Small slides**. Position them in OBS Preview and save **Split**. Switching layouts now selects two framings of the same inputs. When upgrading, distinct framings saved by older layouts become separate reusable tiles.
 
-Create an independent Image or Text source to prepare a replacement safely. **Import Image** and **New Lower Third** also make separate portable PNG choices. Remove unused choices from their context menu after taking them off Program and replacing layouts that refer to them. Removing a layer leaves its files on disk. Native Undo covers canvas edits. Plate metadata changes have no undo history.
+Use OBS Image or Text for graphics. Create a new source to prepare a replacement safely. Dropped files stay linked to their original paths. Remove unused choices from their context menu after taking them off Program and replacing layouts that refer to them. Removing a layer leaves its files on disk. Native Undo covers canvas edits. Plate metadata changes have no undo history.
 
 ## Boundaries and recovery
 
@@ -48,7 +48,7 @@ Create an independent Image or Text source to prepare a replacement safely. **Im
 - Dropped files, new inputs and **Add Existing Source** use OBS audio. A visible Program item carries the input’s audio according to its mixer settings. Hiding its last use on Program takes that route off air. **Duplicate Tile** shares the same input. Mute, volume, monitoring, track assignments and playback are shared immediately across every use. Plate never changes them. Avoid capturing the same signal through two different inputs.
 - Older video-only tiles keep their routing, including when duplicated. Hover to identify them. To use native audio, choose **Add Existing Source** and stage a new tile. Check for a separate audio route before taking it.
 - Plate checks actual transition sources and requires a separate Program snapshot. It pauses editing outside Studio Mode or during transitions. Use ordinary OBS scenes for fallback. Avoid nested scenes, feedback loops and untested source clones. Set canvas size first.
-- The stack, layouts, item settings and source IDs travel with the OBS collection. Copy external media separately. Back up `plugin_config/plate/graphics` with the collection for imported stills and lower thirds. Missing graphics are listed in the docks. Restore the folder and reload. On upgrade from an earlier review, use a backup, switch to a regular scene and choose **Set Up Plate**. Plate converts percentage boxes to canvas coordinates and preserves layout participation. Retire the old output scenes manually after checking the new ones.
+- The stack, layouts, item settings and source IDs travel with the OBS collection. Copy external media separately. Back up `plugin_config/plate/graphics` with the collection for stills and lower thirds created in earlier builds. Existing PNG tiles keep their files and support OBS Image Properties and Filters. Missing graphics are listed in the docks. Restore the folder and reload. On upgrade from an earlier review, use a backup, switch to a regular scene and choose **Set Up Plate**. Plate converts percentage boxes to canvas coordinates and preserves layout participation. Retire the old output scenes manually after checking the new ones.
 - A single 1152 × 81 texture samples up to eight rotating video thumbnails at most five times per second while Layers is visible. Reused inputs share samples. Plate uses OBS item matrices for placement. Thumbnails isolate one shot, so compositing effects such as multiply depend on the actual background in Preview.
 
 ## Install a review build

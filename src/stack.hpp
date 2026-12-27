@@ -22,10 +22,11 @@ struct Frame {
     static Frame decode(QJsonArray);
 };
 struct Choice {
+    // Round-trip the original text metadata of legacy PNGs unchanged.
     QString name, source, subtitle, id = uid();
     bool title = false;
     Frame frame;
-    QString graphic;      // Shared immutable PNG for another framing of a Plate graphic.
+    QString graphic;      // Legacy PNG shared between tile framings.
     bool pending = false; // Migrated tile awaiting its first off-air write.
     // Preserve the routing of older video-only tiles on load.
     bool nativeAudio = true;

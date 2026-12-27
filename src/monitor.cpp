@@ -35,12 +35,13 @@ void Monitor::update(const Mixer &m) {
         if (l.collapsed)
             continue;
         for (const auto &c : l.choices) {
-            if (c.source.isEmpty() || seen.contains(c.source))
+            const auto key = c.source.isEmpty() ? c.asset() : c.source;
+            if (seen.contains(key))
                 continue;
             auto source = m.choices().value(c.id);
             if (source) {
-                seen.insert(c.source);
-                next.tiles.append(Tile{c.source, source});
+                seen.insert(key);
+                next.tiles.append(Tile{key, source});
             }
         }
     }

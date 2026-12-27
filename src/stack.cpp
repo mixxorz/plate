@@ -51,7 +51,7 @@ void Stack::restoreOrder(const QStringList &ids) {
 Layout Stack::memory() const {
     Layout m;
     for (const auto &l : layers)
-        if (!l.independent)
+        if (!l.independent && !l.choices.isEmpty())
             m[l.id] = preview.value(l.id).visible ? preview.value(l.id).choice : QString{};
     return m;
 }

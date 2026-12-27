@@ -21,6 +21,9 @@ int main() {
         {"id":"50caa712-96a4-47ef-ac7c-7e15f8914579","name":"Camera","independent":false},
         {"id":"3ab63f82-d8a0-4ff2-ab79-03af54037117","name":"Logo","independent":true},
         {"id":"2dbd1c58-9030-49b1-af8b-718100851518","name":"Slides"}]})json"));
+    CHECK(legacy.memory().isEmpty());
+    for (auto &l : legacy.layers)
+        l.choices.append(Choice{"Still", uid()});
     CHECK(legacy.memory().size() == 2 && legacy.memory().contains(legacy.layers.first().id) &&
           !legacy.memory().contains(legacy.layers.at(1).id));
     CHECK(legacy.thumbnailScale == 6 && !legacy.layers.first().collapsed);

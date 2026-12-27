@@ -1,5 +1,6 @@
 #pragma once
 #include "mixer.hpp"
+#include <QImage>
 #include <mutex>
 
 namespace plate {

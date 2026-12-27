@@ -28,6 +28,7 @@ class Surface : public QObject {
     void setMode(bool);
     void detach();
     bool eventFilter(QObject *, QEvent *) override;
+    QLabel *thumbnailLabel = nullptr;
     QSlider *thumbnailSize = nullptr;
     std::unique_ptr<Mixer> mix;
     std::unique_ptr<Monitor> monitor;
@@ -55,12 +56,11 @@ class Surface : public QObject {
     void editLayer(QString, const std::function<void(Layer &, Cue &)> &);
     void confirmRemoval(QString, std::function<void(Stack &)>);
     void ask(QString, QString, std::function<void(QString)>);
-    void layerMenu(QString, QPoint, QString choice = {});
+    void sourceMenu(QString, QPoint);
+    void layerMenu(QString, QPoint);
+    void tileMenu(QString, QPoint, QString);
     void presetMenu(int, QPoint);
     void addChoice(QString, Choice);
-    void pickSource(QString);
-    void pickImage(QString);
-    void title(QString);
     void createSource(QString, QString, QString);
     void sourceDialog(QString, QString);
 
