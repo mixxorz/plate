@@ -30,6 +30,9 @@ bool obs_module_load() {
     return true;
 }
 void obs_module_unload() {
+    // On normal shutdown EXIT already ran and the frontend is gone.
+    if (!docks)
+        return;
     obs_frontend_remove_save_callback(save, nullptr);
     obs_frontend_remove_event_callback(event, nullptr);
     docks.reset();
