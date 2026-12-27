@@ -25,6 +25,7 @@
 #include <QSlider>
 #include <QSpinBox>
 #include <QStyle>
+#include <QThread>
 #include <QTimer>
 #include <QToolButton>
 #include <atomic>
@@ -774,6 +775,10 @@ void resizeShots(bool large) {
             length / 2;
     QPoint edge(large ? slider->width() - 1 : 0, slider->height() / 2);
     pointerEvent(QEvent::MouseButtonPress, slider->mapToGlobal(QPoint(x, edge.y())));
+    for (int n = 0; n < 20 && !slider->isSliderDown(); ++n) {
+        QThread::msleep(5);
+        QApplication::processEvents();
+    }
     require(slider->isSliderDown(), "grab native slider handle");
     pointerEvent(QEvent::MouseMove, slider->mapToGlobal(edge));
     pointerEvent(QEvent::MouseButtonRelease, slider->mapToGlobal(edge));
@@ -847,14 +852,14 @@ void continued() {
     require(frames > 3, "raw output");
     require(a.pixelColor(6, 6).green() < 165, "A camera pixel");
     checkMatches();
+#ifdef __linux__
+    static_cast<QMainWindow *>(obs_frontend_get_main_window())->resizeDocks({layers}, {420}, Qt::Vertical);
+#endif
+
     click("layout3");
     QTimer::singleShot(1200, [] {
         require(delta(a, sample("split-preview")) < 3, "split stays off air");
         checkTiles();
-#ifdef __linux__
-        static_cast<QMainWindow *>(obs_frontend_get_main_window())
-            ->resizeDocks({layers}, {420}, Qt::Vertical);
-#endif
         resizeShots(false);
         QTimer::singleShot(1100, compactView);
     });
