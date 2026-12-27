@@ -15,6 +15,9 @@ if (
     or os.getenv("GITHUB_ACTIONS") != "true"
 ):
     raise RuntimeError("Requires an isolated GitHub-hosted runner")
+sys.path.insert(0, str(Path("build/test-tools").resolve()))
+from imageio_ffmpeg import get_ffmpeg_exe
+
 mac = sys.platform == "darwin"
 build = Path("build/Release").resolve()
 
@@ -94,6 +97,11 @@ for tag, files in json.loads(Path("tests/downloads.json").read_text()).items():
             env["PATH"] = (
                 "/usr/bin:/bin" if mac else os.environ["SystemRoot"] + r"\System32"
             )
+            # Generate the same right-channel reference level as the Linux MOV.
+            run(get_ffmpeg_exe(), "-loglevel", "error", "-f", "lavfi", "-i",
+                "color=0xc34832:size=320x180:rate=25", "-f", "lavfi", "-i",
+                "aevalsrc=0|0.0625*sin(2*PI*500*t):s=48000", "-t", "5",
+                "-c:v", "mpeg4", "-c:a", "pcm_s16le", base / "Recording.mov")
             check(root, cmd, cwd, env, base)
             if mac:
                 # prepare() exclusively created the directory on this disposable runner.

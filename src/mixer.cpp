@@ -262,7 +262,7 @@ void Mixer::resolveInputs(bool create) {
                     continue;
                 }
                 originals[c.id] = s.Get();
-                if (c.mediaAudio ||
+                if (c.nativeAudio ||
                     !(obs_source_get_output_flags(s) & (OBS_SOURCE_AUDIO | OBS_SOURCE_SUBMIX))) {
                     next[c.id] = s.Get();
                     if (!qstrcmp(obs_source_get_unversioned_id(s), "image_source")) {
@@ -524,8 +524,8 @@ bool Mixer::read(obs_source_t *s, Bus &layout, bool draft) {
                 // Cue the first frame only. Active playback and monitored audio
                 // must never have their timing reset by a Preview edit.
                 auto *src = obs_sceneitem_get_source(i);
-                if (c.mediaAudio && obs_sceneitem_visible(i) && !obs_source_active(src) &&
-                    !obs_source_get_width(src) &&
+                if (!qstrcmp(obs_source_get_unversioned_id(src), "ffmpeg_source") &&
+                    obs_sceneitem_visible(i) && !obs_source_active(src) && !obs_source_get_width(src) &&
                     obs_source_get_monitoring_type(src) == OBS_MONITORING_TYPE_NONE) {
                     auto playback = obs_source_media_get_state(src);
                     if (playback == OBS_MEDIA_STATE_NONE || playback == OBS_MEDIA_STATE_ENDED)

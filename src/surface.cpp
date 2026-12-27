@@ -473,7 +473,7 @@ void Surface::draw() {
     else if (r.copies)
         info = "Turn off Duplicate Sources in Studio Mode options and restart OBS before staging.";
     else if (!configured)
-        info = "Set up two managed scenes in Preview. Keep audio on an independent OBS route.";
+        info = "Set up Plate in Preview. Audio follows visible inputs on Program.";
     else if (!enabled)
         info = "Start Plate in Preview to edit layers.";
     else if (!mix->nativeWarning.isEmpty())
@@ -677,8 +677,12 @@ void Surface::draw() {
                 QString source = obs_source_get_name(src);
                 if (source != choice.name)
                     btn->setToolTip(btn->toolTip() + " · Source: " + source);
-                if (choice.mediaAudio)
-                    btn->setToolTip(btn->toolTip() + " · Media audio follows this tile on Program");
+                if (obs_source_get_output_flags(src) & (OBS_SOURCE_AUDIO | OBS_SOURCE_SUBMIX))
+                    btn->setToolTip(
+                        btn->toolTip() +
+                        (choice.nativeAudio
+                             ? " · Audio uses shared OBS mixer settings"
+                             : " · Legacy video only. Use Add Existing Source to include OBS audio."));
             }
             if (shots) {
                 btn->setToolTip(btn->toolTip() + " · Drag to reorder tiles");
@@ -936,7 +940,6 @@ void Surface::createSource(QString id, QString type, QString label) {
             return;
         }
         Choice choice{n, obs_source_get_uuid(src)};
-        choice.mediaAudio = type == "ffmpeg_source";
         addChoice(id, choice);
         if (mix->item(choice.id))
             obs_frontend_open_source_properties(src);
@@ -1002,15 +1005,15 @@ void Surface::addChoice(QString id, Choice c) {
         if (row < 0)
             return;
         auto &l = s.layers[row];
-        if (c.source.isEmpty() || c.mediaAudio) {
+        OBSSourceAutoRelease src = c.source.isEmpty() ? nullptr : obs_get_source_by_uuid(c.source.toUtf8());
+        if (!src || !qstrcmp(obs_source_get_unversioned_id(src), "ffmpeg_source")) {
             c.frame.bounds = OBS_BOUNDS_SCALE_INNER;
             c.frame.width = canvas().width();
             c.frame.height = canvas().height();
-        } else if (auto src = obs_get_source_by_uuid(c.source.toUtf8())) {
+        } else {
             auto w = obs_source_get_width(src), h = obs_source_get_height(src);
             if (w && h)
                 c.frame.sx = c.frame.sy = qMin(float(canvas().width()) / w, float(canvas().height()) / h);
-            obs_source_release(src);
         }
         l.choices << c;
         l.collapsed = false;
@@ -1039,7 +1042,7 @@ void Surface::pickSource(QString id) {
     editor = d;
     d->setAttribute(Qt::WA_DeleteOnClose);
     d->setWindowTitle("Reuse OBS input");
-    d->setLabelText("Reuse video only. Route audio separately in OBS.");
+    d->setLabelText("Reuse an OBS source with its current mixer settings.");
     d->setComboBoxItems(names.keys());
     connect(d, &QInputDialog::textValueSelected, this, [this, id, names](QString n) {
         if (names.contains(n))
@@ -1120,7 +1123,6 @@ void Surface::dropFiles(const QStringList &paths, const QPoint &pos) {
             continue;
         }
         Choice c{obs_source_get_name(source), obs_source_get_uuid(source)};
-        c.mediaAudio = movie;
         addChoice(target, c);
     }
     obs_frontend_save();

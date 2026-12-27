@@ -80,4 +80,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Run packaged plugin in OBS 31.1 and 33
-        run: python tests/desktop.py
+        run: |
+          python -m pip install --only-binary=:all: --no-deps --target build/test-tools imageio-ffmpeg==0.6.0
+          python tests/desktop.py

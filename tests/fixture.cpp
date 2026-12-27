@@ -84,6 +84,7 @@ void embedded(void *, obs_source_t *, const audio_data *a, bool) {
             break;
         }
 }
+std::atomic<float> rightPeak{0};
 void testAudio(void *, size_t, audio_data *audio) {
     auto *p = reinterpret_cast<float *>(audio->data[0]);
     float peak = 0;
@@ -93,6 +94,8 @@ void testAudio(void *, size_t, audio_data *audio) {
     float right = 0;
     for (uint32_t i = 0; i < audio->frames; ++i)
         right = qMax(right, std::abs(r[i]));
+    if (right > rightPeak)
+        rightPeak = right;
     if (expectMovie) {
         if (right > .04)
             ++nativeBlocks;
@@ -127,6 +130,8 @@ void tick(void *data, float) {
         float silent[480] = {};
         a.data[1] = reinterpret_cast<uint8_t *>(silent);
         a.data[0] = reinterpret_cast<uint8_t *>(pcm);
+        if (obs_source_get_output_flags(t.source) & OBS_SOURCE_VIDEO)
+            std::swap(a.data[0], a.data[1]);
         obs_source_output_audio(t.source, &a);
         t.stamp += 10000000;
     }
@@ -234,6 +239,9 @@ void setup() {
     obs_data_set_bool(opt, "close_when_inactive", false);
     OBSSourceAutoRelease media = obs_source_create("ffmpeg_source", "Main camera", opt, nullptr);
     require(media && obs_scene_add(bank, media), "audio-bearing media");
+    // Route this device to track 2 as an operator might. Track 1 must
+    // stay clean while the dedicated audio rehearsal tests native inclusion.
+    obs_source_set_audio_mixers(media, 2);
     cameraId = obs_source_get_uuid(media);
     obs_source_add_audio_capture_callback(media, embedded, nullptr);
 #else
@@ -471,7 +479,7 @@ void checkTiles() {
     auto *square = tile(3, "Split camera");
     require(!camera->accessibleName().contains("Used in Preview") &&
                 camera->toolTip().contains("Used in Program") &&
-                square->toolTip().contains("Used in Preview") && !square->toolTip().contains("Program"),
+                square->toolTip().contains("Used in Preview") && !square->toolTip().contains("Used in Program"),
             "full and split tiles have separate tallies");
     auto red = outline(camera), green = outline(tile(2, "Split slides"));
     require(red.red() > red.green() + 80 && green.green() > green.red() + 70 &&
@@ -506,9 +514,11 @@ void finish() {
     require(audio && obs_source_active(audio) && !obs_source_muted(audio) && sound > 4 && !doubled,
             "audio level");
 #ifdef __linux__
-    if (!qEnvironmentVariableIsSet("PLATE_RESTART")) {
+    if (!qEnvironmentVariableIsSet("PLATE_RESTART") && !qEnvironmentVariableIsSet("PLATE_AUDIO")) {
         require(mediaBlocks > 10, "media has embedded audio");
         OBSSourceAutoRelease camera = obs_get_source_by_uuid(cameraId.toUtf8());
+        require(obs_source_get_audio_mixers(camera) == 2 && !obs_source_muted(camera),
+                "camera routing preserved");
         obs_source_remove_audio_capture_callback(camera, embedded, nullptr);
     }
     require(mediaLeak == 0, "embedded audio leaked into output");
@@ -1349,6 +1359,97 @@ void portable(QString mode) {
     });
 }
 #endif
+// The house tone lives on the left. Both video inputs supply the right channel.
+// Use a half-volume capture so replacing a movie, muting, or mixing it twice is observable.
+void audioStep(int step = 0) {
+    static int prior = 0;
+    static const float expected[] = {0, 0, .0625f, .0625f, .03125f, .03125f, .03125f, .03125f, 0};
+    static const char *names[] = {"setup", "preview",         "movie",       "inset", "capture",
+                                  "held",  "both references", "native only", "hidden"};
+    const int count = sound;
+    if (step) {
+        const auto peak = rightPeak.load();
+        blog(LOG_INFO, "[audio] %s peak %.5f house blocks %d overlevel %d", names[step], peak, count - prior,
+             doubled.load());
+        require(std::abs(peak - expected[step]) < .002f && count > prior + 5 && !doubled, names[step]);
+    }
+    switch (step) {
+    case 0: {
+        click("setup");
+        OBSSceneAutoRelease bank = obs_scene_create("Inputs");
+        OBSDataAutoRelease opts = obs_data_create();
+        obs_data_set_string(opts, "local_file", (dir + "/Recording.mov").toUtf8());
+        obs_data_set_bool(opts, "looping", true);
+        obs_data_set_bool(opts, "restart_on_activate", false);
+        OBSSourceAutoRelease clip = obs_source_create("ffmpeg_source", "Movie", opts, nullptr);
+        OBSSourceAutoRelease device = obs_source_create("plate_camera", "Capture", nullptr, nullptr);
+        require(clip && device && obs_scene_add(bank, clip) && obs_scene_add(bank, device), "audio inputs");
+        obs_source_set_volume(device, .5f);
+        enter("addLayer", "Base");
+        enter("addLayer", "Video");
+        enter("source", "Movie");
+        enter("saveLayout", "Wide");
+        duplicate(0, "Inset");
+        frame(0, "right");
+        enter("saveLayout", "Detail");
+        click("layout0");
+        break;
+    }
+    case 1:
+        require(!nativeBlocks, "no Preview audio");
+        break;
+    case 2:
+        require(sample("movie-wide").pixelColor(45, 90).red() > 5, "wide movie on Program");
+        click("layout1");
+        break;
+    case 3:
+        require(sample("movie-inset").pixelColor(45, 90).red() < 5, "inset movie on Program");
+        enter("source", "Capture");
+        break;
+    case 4:
+        action(0, "include");
+        click("layout0");
+        break;
+    case 5: {
+        plateMode(false);
+        OBSSourceAutoRelease preview = obs_frontend_get_current_preview_scene();
+        OBSSourceAutoRelease device = obs_get_source_by_name("Capture");
+        require(obs_scene_add(obs_scene_from_source(preview), device), "same capture added natively");
+        plateMode(true);
+        break;
+    }
+    case 6:
+        click("visibility0");
+        break;
+    case 7: {
+        plateMode(false);
+        OBSSourceAutoRelease preview = obs_frontend_get_current_preview_scene();
+        obs_scene_enum_items(
+            obs_scene_from_source(preview),
+            [](obs_scene_t *, obs_sceneitem_t *i, void *) {
+                obs_sceneitem_set_visible(i, false);
+                return true;
+            },
+            nullptr);
+        plateMode(true);
+        break;
+    }
+    case 8:
+        finish();
+        return;
+    }
+    rightPeak = 0;
+    if (step)
+        take(true, 250);
+    // Allow OBS's output buffer to settle, but also check for excess gain
+    // across each Fade before measuring the steady state.
+    QTimer::singleShot(1550, [step] {
+        require(rightPeak <= qMax(expected[step], expected[step + 1]) + .002f, "duplicate audio during Fade");
+        rightPeak = 0;
+        prior = sound;
+        QTimer::singleShot(600, [step] { audioStep(step + 1); });
+    });
+}
 void start() {
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     video_scale_info vi{VIDEO_FORMAT_RGBA, 320, 180, VIDEO_RANGE_FULL, VIDEO_CS_709};
@@ -1376,6 +1477,15 @@ void start() {
 #endif
     audio_convert_info ai{48000, AUDIO_FORMAT_FLOAT_PLANAR, SPEAKERS_STEREO};
     obs_add_raw_audio_callback(0, &ai, testAudio, nullptr);
+    if (qEnvironmentVariableIsSet("PLATE_AUDIO")) {
+        expectMovie = true;
+        OBSSourceAutoRelease house = obs_source_create("plate_signal", "House audio", nullptr, nullptr);
+        obs_set_output_source(1, house);
+        showDocks();
+        obs_frontend_set_preview_program_mode(true);
+        QTimer::singleShot(1000, [] { audioStep(); });
+        return;
+    }
     if (qEnvironmentVariableIsSet("PLATE_RESTART")) {
         showDocks();
         QTimer::singleShot(1600, [] {
@@ -1435,6 +1545,13 @@ bool obs_module_load() {
     info.create = [](obs_data_t *, obs_source_t *s) -> void * { return new Tone{s}; };
     info.destroy = [](void *d) { delete static_cast<Tone *>(d); };
     info.video_tick = tick;
+    obs_register_source(&info);
+    info.id = "plate_camera";
+    info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_CUSTOM_DRAW;
+    info.get_name = [](void *) { return "Rehearsal capture"; };
+    info.get_width = [](void *) { return 320u; };
+    info.get_height = [](void *) { return 180u; };
+    info.video_render = [](void *, gs_effect_t *) {};
     obs_register_source(&info);
     obs_frontend_add_event_callback(event, nullptr);
     return true;

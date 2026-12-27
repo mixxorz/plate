@@ -25,9 +25,10 @@ struct Choice {
     QString name, source, subtitle, id = uid();
     bool title = false;
     Frame frame;
-    QString graphic;         // Shared immutable PNG for another framing of a Plate graphic.
-    bool pending = false;    // Migrated tile awaiting its first off-air write.
-    bool mediaAudio = false; // File drops use OBS's native media playback.
+    QString graphic;      // Shared immutable PNG for another framing of a Plate graphic.
+    bool pending = false; // Migrated tile awaiting its first off-air write.
+    // Preserve the routing of older video-only tiles on load.
+    bool nativeAudio = true;
     QString asset() const { return graphic.isEmpty() ? id : graphic; }
     Choice duplicate(QString label) const;
 };

@@ -170,7 +170,7 @@ QByteArray Stack::save() const {
                                        {"title", c.title},
                                        {"graphic", c.graphic},
                                        {"pending", c.pending},
-                                       {"mediaAudio", c.mediaAudio},
+                                       {"mediaAudio", c.nativeAudio},
                                        {"frame", c.frame.encode()}});
         rows.append(QJsonObject{{"name", l.name},
                                 {"id", l.id},
@@ -235,7 +235,7 @@ bool Stack::load(const QByteArray &data, QSize size) {
                                           QUuid(ch.graphic).toString(QUuid::WithoutBraces) != ch.graphic))
                 return false;
             ch.pending = c["pending"].toBool();
-            ch.mediaAudio = c["mediaAudio"].toBool();
+            ch.nativeAudio = c["mediaAudio"].toBool();
             l.choices << ch;
         }
         s.layers << l;

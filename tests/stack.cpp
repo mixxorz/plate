@@ -57,6 +57,10 @@ int main() {
     Stack copy;
     CHECK(copy.load(s.save()));
     CHECK(copy.save() == s.save());
+    CHECK(copy.layers.first().choices.first().nativeAudio);
+    Stack oldRouting;
+    CHECK(oldRouting.load(s.save().replace("\"mediaAudio\":true", "\"mediaAudio\":false")));
+    CHECK(!oldRouting.layers.first().choices.first().duplicate("Detail").nativeAudio);
     copy.recall(copy.presets.first().layout);
     CHECK(!copy.preview[video.id].frame.clip);
     copy.layers.first().choices.first().frame.left = 31;

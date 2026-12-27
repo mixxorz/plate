@@ -105,6 +105,9 @@ def run_obs(root, cmd, cwd, env, data, label):
     ):
         print(text[-7000:], flush=True)
         raise RuntimeError(f"OBS failed ({child.returncode})")
+    if label == "audio":
+        for line in dict.fromkeys(line.split("[audio] ")[-1] for line in text.splitlines() if "[audio] " in line):
+            print("[audio]", line, flush=True)
     print(
         next(line for line in text.splitlines() if "[rehearsal] PASS" in line),
         flush=True,
@@ -155,6 +158,17 @@ def check(root, cmd, cwd, env, data):
                            if c["source"] == matches[0]["uuid"]]
             assert len(same_source) == 2 and same_source[0]["frame"] != same_source[1]["frame"]
         assert all(isinstance(tile, str) for p in stack["presets"] for tile in p["layout"].values())
+
+    # Start the audio rehearsal in an empty disposable collection.
+    prepare(root)
+    env.pop("PLATE_RESTART")
+    run_obs(root, cmd, cwd, dict(env, PLATE_AUDIO="1"), data, "audio")
+    saved = json.loads((root / "basic/scenes/Rehearsal.json").read_text())
+    for name in ("Movie", "Capture"):
+        source, = [s for s in saved["sources"] if s["name"] == name]
+        for scene in [s for s in saved["sources"] if s["name"] in ("Plate A", "Plate B")]:
+            refs = [i for i in scene["settings"]["items"] if i["name"] == name]
+            assert len(refs) == 2 and all(i["source_uuid"] == source["uuid"] for i in refs)
 
 
 if __name__ == "__main__":
