@@ -4,6 +4,14 @@
 #include <QJsonObject>
 
 namespace plate {
+Choice Choice::duplicate(QString label) const {
+    auto tile = *this;
+    if (source.isEmpty())
+        tile.graphic = asset();
+    tile.name = label;
+    tile.id = uid();
+    return tile;
+}
 const Choice *Layer::find(const QString &key) const {
     for (const auto &c : choices)
         if (c.id == key)
@@ -44,7 +52,7 @@ Layout Stack::memory() const {
     Layout m;
     for (const auto &l : layers)
         if (!l.independent)
-            m[l.id] = preview.value(l.id);
+            m[l.id] = preview.value(l.id).visible ? preview.value(l.id).choice : QString{};
     return m;
 }
 Layout Stack::included(const Layout &saved) const {
@@ -54,7 +62,25 @@ Layout Stack::included(const Layout &saved) const {
             active[l.id] = saved.value(l.id);
     return active;
 }
-void Stack::recall(const Layout &m) { preview.insert(included(m)); }
+bool Stack::matches(const Layout &m, const Bus &bus) const {
+    const auto active = included(m);
+    for (auto it = active.cbegin(); it != active.cend(); ++it) {
+        const auto cue = bus.value(it.key());
+        if ((cue.visible ? cue.choice : QString{}) != it.value())
+            return false;
+    }
+    return !active.isEmpty();
+}
+void Stack::recall(const Layout &m) {
+    for (const auto &l : layers) {
+        if (l.independent || !m.contains(l.id))
+            continue;
+        if (const auto *tile = l.find(m.value(l.id)))
+            preview[l.id] = {tile->id, true, tile->frame};
+        else
+            preview[l.id].visible = false;
+    }
+}
 void Stack::erase(const QString &id) {
     if (program.value(id).visible)
         return;
@@ -102,14 +128,14 @@ Frame Frame::decode(QJsonArray a) {
             n(16, 6),
             n(17, 1)};
 }
-static QJsonObject encode(const Layout &m) {
+static QJsonObject encode(const Bus &m) {
     QJsonObject o;
     for (auto it = m.begin(); it != m.end(); ++it)
         o[it.key()] = QJsonArray{it->choice, it->visible, it->frame.encode()};
     return o;
 }
-static Layout decode(QJsonObject o, QSize size) {
-    Layout m;
+static Bus decode(QJsonObject o, QSize size) {
+    Bus m;
     for (auto it = o.begin(); it != o.end(); ++it) {
         auto a = it.value().toArray();
         if (a.size() != 3 && a.size() != 7)
@@ -142,6 +168,9 @@ QByteArray Stack::save() const {
                                        {"subtitle", c.subtitle},
                                        {"id", c.id},
                                        {"title", c.title},
+                                       {"graphic", c.graphic},
+                                       {"pending", c.pending},
+                                       {"mediaAudio", c.mediaAudio},
                                        {"frame", c.frame.encode()}});
         rows.append(QJsonObject{{"name", l.name},
                                 {"id", l.id},
@@ -149,9 +178,13 @@ QByteArray Stack::save() const {
                                 {"independent", l.independent},
                                 {"collapsed", l.collapsed}});
     }
-    for (auto &p : presets)
-        memories.append(QJsonObject{{"name", p.name}, {"layout", encode(p.layout)}});
-    return QJsonDocument(QJsonObject{{"version", 3},
+    for (const auto &p : presets) {
+        QJsonObject ids;
+        for (auto it = p.layout.cbegin(); it != p.layout.cend(); ++it)
+            ids[it.key()] = it.value();
+        memories.append(QJsonObject{{"name", p.name}, {"layout", ids}});
+    }
+    return QJsonDocument(QJsonObject{{"version", 4},
                                      {"fallback", fallback},
                                      {"sceneA", scenes[0]},
                                      {"sceneB", scenes[1]},
@@ -168,7 +201,7 @@ QByteArray Stack::save() const {
 bool Stack::load(const QByteArray &data, QSize size) {
     auto root = QJsonDocument::fromJson(data).object();
     int version = root["version"].toInt();
-    if ((version != 1 && version != 2 && version != 3) || !root["layers"].isArray())
+    if ((version < 1 || version > 4) || !root["layers"].isArray())
         return false;
     Stack s;
     s.scenes[0] = root["sceneA"].toString();
@@ -197,12 +230,16 @@ bool Stack::load(const QByteArray &data, QSize size) {
                 l.find(ch.id))
                 return false;
             ch.frame = Frame::decode(c["frame"].toArray());
+            ch.graphic = c["graphic"].toString();
+            if (!ch.graphic.isEmpty() && (QUuid(ch.graphic).isNull() ||
+                                          QUuid(ch.graphic).toString(QUuid::WithoutBraces) != ch.graphic))
+                return false;
+            ch.pending = c["pending"].toBool();
+            ch.mediaAudio = c["mediaAudio"].toBool();
             l.choices << ch;
         }
         s.layers << l;
     }
-    for (QJsonValue p : root["presets"].toArray())
-        s.presets.append(Preset{p["name"].toString(), decode(p["layout"].toObject(), size)});
     s.preview = decode(root["preview"].toObject(), size);
     s.program = decode(root["program"].toObject(), size);
     for (auto id : root["order"].toArray())
@@ -211,6 +248,43 @@ bool Stack::load(const QByteArray &data, QSize size) {
         for (auto &l : s.layers)
             for (auto &c : l.choices)
                 c.frame = s.preview.value(l.id).frame;
+    // Older layouts could store several crops of one tile. Preserve each
+    // distinct framing once, using the same OBS input or immutable graphic.
+    QMap<QString, QStringList> variants;
+    for (QJsonValue value : root["presets"].toArray()) {
+        Preset preset{value["name"].toString(), {}};
+        auto saved = value["layout"].toObject();
+        if (version == 4) {
+            for (auto it = saved.begin(); it != saved.end(); ++it)
+                preset.layout[it.key()] = it.value().toString();
+        } else {
+            const auto old = decode(saved, size);
+            for (auto &l : s.layers) {
+                if (!old.contains(l.id))
+                    continue;
+                auto cue = old.value(l.id);
+                const auto *base = l.find(cue.choice);
+                QString id = cue.choice;
+                if (base && !(base->frame == cue.frame)) {
+                    auto &ids = variants[base->id];
+                    id.clear();
+                    for (auto &candidate : ids)
+                        if (l.find(candidate)->frame == cue.frame)
+                            id = candidate;
+                    if (id.isEmpty()) {
+                        auto tile = base->duplicate(base->name + " · " + preset.name);
+                        tile.frame = cue.frame;
+                        tile.pending = true;
+                        id = tile.id;
+                        ids << id;
+                        l.choices << tile;
+                    }
+                }
+                preset.layout[l.id] = cue.visible ? id : QString{};
+            }
+        }
+        s.presets << preset;
+    }
     *this = s;
     return true;
 }

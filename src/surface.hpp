@@ -44,7 +44,7 @@ class Surface : public QObject {
     QPointer<QWidget> editor;
     QString message;
     bool configured = false, refresh = false;
-    void dropImages(const QStringList &, const QPoint &);
+    void dropFiles(const QStringList &, const QPoint &);
     void chooseLayers();
     Panel panel(QString);
     void poll();

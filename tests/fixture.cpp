@@ -404,6 +404,12 @@ void enter(QString id, QString name) {
     d->setTextValue(name);
     static_cast<QDialog *>(d)->accept();
 }
+void duplicate(int row, const QString &name) {
+    action(row, "duplicate");
+    auto *d = dialog<QInputDialog>();
+    d->setTextValue(name);
+    static_cast<QDialog *>(d)->accept();
+}
 void image(QString name) {
     action(0, "image");
     auto *d = dialog<QFileDialog>();
@@ -462,18 +468,20 @@ void checkMatches() {
 }
 void checkTiles() {
     auto *camera = tile(3, "Main camera");
-    require(camera->accessibleName().contains("Used in Preview") &&
-                camera->toolTip().contains("Used in Program") && camera->toolTip().contains("staged framing"),
-            "full Program and square Preview share camera");
-    auto red = outline(camera), green = outline(tile(2, "Presentation"));
+    auto *square = tile(3, "Split camera");
+    require(!camera->accessibleName().contains("Used in Preview") &&
+                camera->toolTip().contains("Used in Program") &&
+                square->toolTip().contains("Used in Preview") && !square->toolTip().contains("Program"),
+            "full and split tiles have separate tallies");
+    auto red = outline(camera), green = outline(tile(2, "Split slides"));
     require(red.red() > red.green() + 80 && green.green() > green.red() + 70 &&
                 red == outline(widget<QPushButton>("layout0")) &&
                 green == outline(widget<QPushButton>("layout3")) &&
                 red != outline(widget<QPushButton>("layout1")) &&
                 green != outline(widget<QPushButton>("layout1")),
             "Program takes precedence and both docks use the same outline colors");
-    cameraTile = canvasTile(3, "Main camera");
-    slideTile = canvasTile(2, "Presentation");
+    cameraTile = canvasTile(3, "Split camera");
+    slideTile = canvasTile(2, "Split slides");
     auto title = canvasTile(1, "Maya Chen");
     auto logo = canvasTile(0, "Field");
     // Transparent space shares the same checkerboard at the same canvas coordinates.
@@ -839,8 +847,10 @@ void wideView() {
             screenshot("Plate-Layer-Menu");
             menu->close();
 #endif
-            frame(3, "full");
             tile(3, "Main camera")->click();
+            frame(3, "full");
+            click("layout3");
+            click("layout0");
             require(delta(canvasTile(3, "Main camera"), a, {12, 16, 240, 116}) < 52,
                     "full transform immediately updates the camera tile");
             title("Ari Vega", "Product strategist", 1);
@@ -940,8 +950,8 @@ void compareEdit() {
         obs_sceneitem_get_info2(i, &t);
         obs_sceneitem_crop c{};
         obs_sceneitem_get_crop(i, &c);
-        require(t.rot == 12 && c.left > 20 && c.right == 96 && c.top == 24 && c.bottom == 15,
-                "native transform round trip");
+        require(t.rot == 0 && c.left > 20 && c.right == 0 && c.top == 24 && c.bottom == 15,
+                "layout recall keeps the tile's most recent native transform");
         require(delta(a, sample("after-drag")) == 0, "native gestures off Program");
         action(0, "remove");
         auto *l = widget<QPushButton>("layout4");
@@ -1042,7 +1052,9 @@ void arrange() {
     click("visibility1");
     enter("saveLayout", "Slides");
     tile(1, "Main camera")->click();
+    duplicate(1, "Split camera");
     frame(1, "right");
+    duplicate(0, "Split slides");
     frame(0, "left");
     enter("saveLayout", "Split screen");
     for (int row = 0; row < 3; ++row)
@@ -1354,11 +1366,11 @@ void start() {
         showDocks();
         QTimer::singleShot(1600, [] {
             require(delta(sample("restart"), QImage(dir + "/split.png")) < 4, "Program restored");
-            require(tile(2, "Main camera")->accessibleName().contains("Program"),
+            require(tile(2, "Split camera")->accessibleName().contains("Program"),
                     "layer order and tally restored");
             require(tile(1, "Maya Chen")->x() < tile(1, "Jonas Ellis")->x(), "shot order restored");
             require(widget<QSlider>("thumbnailSize")->value() == 7 &&
-                        widget<QLabel>("summary3")->toolTip().startsWith("Presentation") &&
+                        widget<QLabel>("summary3")->toolTip().startsWith("Split slides") &&
                         widget<QToolButton>("disclosure3")->arrowType() == Qt::RightArrow,
                     "dock preferences restored");
             click("layout0");

@@ -25,6 +25,11 @@ struct Choice {
     QString name, source, subtitle, id = uid();
     bool title = false;
     Frame frame;
+    QString graphic;         // Shared immutable PNG for another framing of a Plate graphic.
+    bool pending = false;    // Migrated tile awaiting its first off-air write.
+    bool mediaAudio = false; // File drops use OBS's native media playback.
+    QString asset() const { return graphic.isEmpty() ? id : graphic; }
+    Choice duplicate(QString label) const;
 };
 struct Layer {
     QString name, id = uid();
@@ -42,7 +47,10 @@ struct Cue {
         return choice == other.choice && visible == other.visible && frame == other.frame;
     }
 };
-using Layout = QMap<QString, Cue>;
+// Preview and Program retain independent live item snapshots. Layouts only
+// select tiles. An empty ID means off, an absent layer means leave it alone.
+using Bus = QMap<QString, Cue>;
+using Layout = QMap<QString, QString>;
 struct Preset {
     QString name;
     Layout layout;
@@ -50,7 +58,7 @@ struct Preset {
 struct Stack {
     QList<Layer> layers; // top first
     QList<Preset> presets;
-    Layout preview, program;
+    Bus preview, program;
     QStringList programOrder;
     QString scenes[2], fallback;
     // Dock preferences never participate in cues or layout recall.
@@ -63,6 +71,7 @@ struct Stack {
     void reset();
     void restoreOrder(const QStringList &);
     Layout memory() const;
+    bool matches(const Layout &, const Bus &) const;
     Layout included(const Layout &) const;
     void recall(const Layout &);
     void erase(const QString &layer);

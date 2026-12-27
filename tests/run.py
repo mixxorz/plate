@@ -126,6 +126,10 @@ def check(root, cmd, cwd, env, data):
             assert dropped["name"] == "slides"
             assert dropped["choices"][0]["name"] == "slides.png"
             assert not dropped["independent"]
+            if sys.platform.startswith("linux"):
+                movie, *layers = layers
+                assert movie["choices"][0]["mediaAudio"]
+                assert movie["choices"][0]["name"] == "Recording.mov"
         assert [row["name"] for row in layers] == [
             "Brand", "Lower thirds", "Camera", "Slides", "Background"
         ]
@@ -143,11 +147,10 @@ def check(root, cmd, cwd, env, data):
         for name in ["Presentation", "Main camera"]:
             matches = [s for s in saved["sources"] if s["name"] == name]
             assert len(matches) == 1
-            assert any(
-                c["source"] == matches[0]["uuid"]
-                for l in stack["layers"]
-                for c in l["choices"]
-            )
+            same_source = [c for l in layers for c in l["choices"]
+                           if c["source"] == matches[0]["uuid"]]
+            assert len(same_source) == 2 and same_source[0]["frame"] != same_source[1]["frame"]
+        assert all(isinstance(tile, str) for p in stack["presets"] for tile in p["layout"].values())
 
 
 if __name__ == "__main__":

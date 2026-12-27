@@ -18,7 +18,7 @@ QString graphicsPath() {
     bfree(path);
     return dir;
 }
-QString file(const Choice &c) { return graphicsPath() + "/" + c.id + ".png"; }
+QString file(const Choice &c) { return graphicsPath() + "/" + c.asset() + ".png"; }
 } // namespace
 QSize canvas() {
     obs_video_info v{};
@@ -250,7 +250,7 @@ void registerVideo() {
     obs_register_source(&i);
 }
 void Mixer::resolveInputs(bool create) {
-    QMap<QString, OBSSource> originals, next;
+    QMap<QString, OBSSource> originals, next, shared;
     QStringList missing, absent;
     for (auto &l : state.layers)
         for (auto &c : l.choices) {
@@ -262,7 +262,8 @@ void Mixer::resolveInputs(bool create) {
                     continue;
                 }
                 originals[c.id] = s.Get();
-                if (!(obs_source_get_output_flags(s) & (OBS_SOURCE_AUDIO | OBS_SOURCE_SUBMIX))) {
+                if (c.mediaAudio ||
+                    !(obs_source_get_output_flags(s) & (OBS_SOURCE_AUDIO | OBS_SOURCE_SUBMIX))) {
                     next[c.id] = s.Get();
                     if (!qstrcmp(obs_source_get_unversioned_id(s), "image_source")) {
                         OBSDataAutoRelease d = obs_source_get_settings(s);
@@ -273,16 +274,21 @@ void Mixer::resolveInputs(bool create) {
                 }
             } else if (!QFile::exists(file(c)))
                 missing << c.name;
+            const auto ref = asset ? c.asset() : c.source;
             auto v = visuals.value(c.id);
-            if (create && (!v || obs_source_removed(v))) {
+            if (!v || obs_source_removed(v))
+                v = shared.value(ref);
+            if (create && !v) {
                 OBSDataAutoRelease d = obs_data_create();
-                obs_data_set_string(d, asset ? "asset" : "input", (asset ? c.id : c.source).toUtf8());
+                obs_data_set_string(d, asset ? "asset" : "input", ref.toUtf8());
                 auto name = asset ? c.name : c.name + " (video)";
                 OBSSourceAutoRelease video = obs_source_create(videoId, name.toUtf8(), d, nullptr);
                 v = video.Get();
             }
-            if (v)
+            if (v) {
+                shared[ref] = v;
                 next[c.id] = v;
+            }
         }
     inputs.swap(originals);
     visuals.swap(next);
@@ -319,7 +325,7 @@ void Mixer::initialize() {
             OBSDataAutoRelease d = obs_source_get_settings(src);
             for (auto &l : state.layers)
                 if (auto *c = l.find(id)) {
-                    if (c->source.isEmpty() ? id == obs_data_get_string(d, "asset")
+                    if (c->source.isEmpty() ? c->asset() == obs_data_get_string(d, "asset")
                                             : c->source == obs_data_get_string(d, "input"))
                         visuals[id] = src;
                 }
@@ -331,7 +337,7 @@ void Mixer::initialize() {
     sync();
     following = route.preview >= 0;
 }
-void Mixer::write(int index, const Layout &layout, const QStringList &order, bool reorder) {
+void Mixer::write(int index, const Bus &layout, const QStringList &order, bool reorder) {
     auto target = scene(index);
     if (!target || obs_source_active(target) || route.program == index)
         return;
@@ -434,7 +440,7 @@ void Mixer::restoreNative() {
         mirrorNative(route.preview, out, true);
     sync();
 }
-bool Mixer::read(obs_source_t *s, Layout &layout, bool draft) {
+bool Mixer::read(obs_source_t *s, Bus &layout, bool draft) {
     auto old = layout;
     QMap<QString, OBSSceneItem> byId;
     bool changed = false;
@@ -493,11 +499,12 @@ bool Mixer::read(obs_source_t *s, Layout &layout, bool draft) {
         for (auto &c : l.choices) {
             auto i = byId.value(c.id);
             if (!i) {
-                if (draft && visuals.contains(c.id))
+                if (draft && !c.pending && visuals.contains(c.id))
                     problem = "Missing managed choice " + c.name + ". Undo the removal.";
                 continue;
             }
             if (draft) {
+                c.pending = false;
                 auto frame = capture(i);
                 changed |= !(frame == c.frame);
                 c.frame = frame;
