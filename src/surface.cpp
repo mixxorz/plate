@@ -96,6 +96,16 @@ QVBoxLayout *content(QScrollArea *scroll) {
     });
     return v;
 }
+// content() restores the scroll offsets after layout. Only a newly created
+// item should override that position, never an unrelated redraw or Take.
+void reveal(QScrollArea *scroll, const QString &name) {
+    auto *body = scroll->widget();
+    if (body)
+        QTimer::singleShot(0, body, [=] {
+            if (auto *item = body->findChild<QWidget *>(name))
+                scroll->ensureWidgetVisible(item, 4, 4);
+        });
+}
 bool isMovie(const QString &path) {
     static const QStringList video{"mp4", "mov", "mkv", "m4v", "avi", "webm"};
     return video.contains(QFileInfo(path).suffix().toLower());
@@ -161,7 +171,10 @@ Surface::Surface() {
     layers.add->setObjectName("addLayer");
     layouts.add->setObjectName("saveLayout");
     connect(layers.add, &QPushButton::clicked, this, [this] {
-        ask("Layer name", {}, [this](QString n) { stage([&](Stack &s) { s.layers.prepend(Layer{n}); }); });
+        ask("Layer name", {}, [this](QString n) {
+            stage([&](Stack &s) { s.layers.prepend(Layer{n}); });
+            reveal(layers.scroll, "addSource0");
+        });
     });
     connect(layouts.add, &QPushButton::clicked, this, [this] {
         ask("Layout name", {}, [this](QString n) {
@@ -170,6 +183,8 @@ Surface::Surface() {
                 if (!saved.isEmpty())
                     s.presets.append(Preset{n, saved});
             });
+            if (mix)
+                reveal(layouts.scroll, "layout" + QString::number(mix->state.presets.size() - 1));
         });
     });
     connect(&timer, &QTimer::timeout, this, &Surface::poll);
@@ -450,19 +465,18 @@ void Surface::draw() {
     bool enabled = mix->editable() && unavailable.isEmpty();
     layers.add->setVisible(configured);
     layouts.add->setVisible(configured);
-    thumbnailSize->setVisible(!s.layers.isEmpty());
-    thumbnailLabel->setVisible(!s.layers.isEmpty());
     layers.add->setEnabled(enabled);
     {
         QSignalBlocker block(thumbnailSize);
         thumbnailSize->setValue(s.thumbnailScale);
-        thumbnailSize->setEnabled(!s.layers.isEmpty());
         thumbnailSize->setAccessibleDescription(
             QString("%1 × %2 pixels").arg(16 * s.thumbnailScale).arg(9 * s.thumbnailScale));
     }
     const bool hasLayers = !s.memory().isEmpty();
     const bool held = std::any_of(s.layers.begin(), s.layers.end(),
                                   [](const Layer &l) { return l.independent && !l.choices.isEmpty(); });
+    thumbnailSize->setVisible(hasLayers || held);
+    thumbnailLabel->setVisible(hasLayers || held);
     layouts.add->setEnabled(enabled && hasLayers);
     QString info = message;
     layers.status->setObjectName("plateStatus");
@@ -552,7 +566,7 @@ void Surface::draw() {
         });
     }
     QPushButton *back = nullptr;
-    if (enabled && mix->canReturn()) {
+    if (enabled && r.program >= 0 && mix->canReturn()) {
         back = new QPushButton("Preview Original");
         back->setObjectName("returnScene");
         back->setToolTip("Stage your previous OBS scene. Use Transition to take it.");
@@ -608,7 +622,10 @@ void Surface::draw() {
                                            : "Show " + l.name + " in Preview");
         eye->setToolTip(eye->accessibleName());
         eye->setChecked(cue.visible);
-        eye->setEnabled(!l.choices.isEmpty());
+        if (l.choices.isEmpty()) {
+            eye->hide();
+            toggle->hide();
+        }
         line->addWidget(eye);
         connect(eye, &QCheckBox::clicked, this, [=](bool show) {
             editLayer(id, [&](Layer &layer, Cue &next) {
@@ -873,8 +890,7 @@ void Surface::tileMenu(QString id, QPoint point, QString choice) {
                         cue = {copy.id, true, copy.frame};
                     }
                 });
-                if (mix && mix->editable())
-                    mix->select(mix->state.preview.value(id).choice);
+                selectNewTile(id);
             });
         });
         duplicate->setToolTip("Reuse this OBS source with separate positioning and crop.");
@@ -1088,8 +1104,14 @@ void Surface::addChoice(QString id, Choice c) {
         l.collapsed = false;
         s.preview[id] = {c.id, true, c.frame};
     });
-    if (mix)
-        mix->select(c.id);
+    selectNewTile(id);
+}
+void Surface::selectNewTile(const QString &layer) {
+    if (!mix || !mix->editable())
+        return;
+    auto choice = mix->state.preview.value(layer).choice;
+    mix->select(choice);
+    reveal(layers.scroll, QString("shot%1_%2").arg(mix->state.order().indexOf(layer)).arg(choice));
 }
 void Surface::chooseLayers() {
     if (!mix)

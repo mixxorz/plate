@@ -61,6 +61,7 @@ class Surface : public QObject {
     void tileMenu(QString, QPoint, QString);
     void presetMenu(int, QPoint);
     void addChoice(QString, Choice);
+    void selectNewTile(const QString &);
     void createSource(QString, QString, QString);
     void sourceDialog(QString, QString);
 
