@@ -31,7 +31,9 @@ Monitor::~Monitor() {
 void Monitor::update(const Mixer &m) {
     Feed next;
     QSet<QString> seen;
-    for (const auto &l : m.state.layers)
+    for (const auto &l : m.state.layers) {
+        if (l.collapsed)
+            continue;
         for (const auto &c : l.choices) {
             if (c.source.isEmpty() || seen.contains(c.source))
                 continue;
@@ -41,6 +43,7 @@ void Monitor::update(const Mixer &m) {
                 next.tiles.append(Tile{c.source, source});
             }
         }
+    }
     std::lock_guard guard(mutex);
     feed = next;
 }

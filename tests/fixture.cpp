@@ -22,7 +22,9 @@
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollArea>
+#include <QSlider>
 #include <QSpinBox>
+#include <QStyle>
 #include <QTimer>
 #include <QToolButton>
 #include <atomic>
@@ -423,7 +425,7 @@ QImage canvasTile(int row, QString name) {
     require(frame.width() * 9 == frame.height() * 16, "full canvas aspect");
     return frame.scaled(320, 180, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
 }
-QColor outline(QAbstractButton *button) {
+QColor outline(QWidget *button) {
     auto image = button->grab().toImage();
     return image.pixelColor(image.width() / 2, 1);
 }
@@ -555,7 +557,8 @@ void checkCut(QString name, QImage expected, void (*next)(), int retries = 40) {
     next();
 }
 void verifyOrder() {
-    require(tile(2, "Main camera") && tile(3, "Presentation"), "layer order");
+    require(tile(2, "Main camera") && widget<QLabel>("summary3")->toolTip().startsWith("Presentation"),
+            "collapsed layer order");
     require(delta(b, sample("before-order-take")) < 3, "drag off air");
 #ifdef __linux__
     auto *view = window->findChild<QWidget *>("preview");
@@ -614,6 +617,10 @@ void reorder() {
         std::lock_guard guard(frameLock);
         reference = latest;
     }
+    click("disclosure2");
+    widget<QSlider>("thumbnailSize")->setValue(7);
+    require(tile(1, "Maya Chen")->findChild<QLabel *>("canvas")->size() == QSize(112, 63),
+            "resize before drag");
     require(tile(1, "Jonas Ellis")->x() < tile(1, "Maya Chen")->x(), "initial title order");
     beginDrag(tile(1, "Jonas Ellis"), tile(1, "Maya Chen"), QPoint(40, 0));
     QTimer::singleShot(300, [] {
@@ -758,52 +765,98 @@ void fade() {
     });
     QTimer::singleShot(3900, settle);
 }
+void resizeShots(bool large) {
+    auto *slider = widget<QSlider>("thumbnailSize");
+#ifdef __linux__
+    int length = slider->style()->pixelMetric(QStyle::PM_SliderLength, nullptr, slider);
+    int x = QStyle::sliderPositionFromValue(slider->minimum(), slider->maximum(), slider->value(),
+                                            slider->width() - length) +
+            length / 2;
+    QPoint edge(large ? slider->width() - 1 : 0, slider->height() / 2);
+    pointerEvent(QEvent::MouseButtonPress, slider->mapToGlobal(QPoint(x, edge.y())));
+    require(slider->isSliderDown(), "grab native slider handle");
+    pointerEvent(QEvent::MouseMove, slider->mapToGlobal(edge));
+    pointerEvent(QEvent::MouseButtonRelease, slider->mapToGlobal(edge));
+#else
+    slider->triggerAction(large ? QAbstractSlider::SliderToMaximum : QAbstractSlider::SliderToMinimum);
+#endif
+    auto *shot = tile(3, "Main camera")->findChild<QLabel *>("canvas");
+    require(shot->size() == (large ? QSize(144, 81) : QSize(64, 36)) && shot->pixmap().size() == shot->size(),
+            "resize 16:9 canvas");
+}
+void wideView() {
+    screenshot("Plate-Large");
+    click("disclosure1");
+    tile(1, "Maya Chen")->click();
+#ifdef __linux__
+    window->resize(1840, 1000);
+    auto *obs = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+    auto *scenes = obs->findChild<QDockWidget *>("scenesDock");
+    auto *sources = obs->findChild<QDockWidget *>("sourcesDock");
+    auto *mixer = obs->findChild<QDockWidget *>("mixerDock");
+    auto *transitions = obs->findChild<QDockWidget *>("transitionsDock");
+    if (scenes && sources && mixer && transitions) {
+
+        obs->splitDockWidget(layers, transitions, Qt::Horizontal);
+        obs->resizeDocks({mixer, layers, layouts, transitions}, {325, 720, 218, 230}, Qt::Horizontal);
+        obs->resizeDocks({layers}, {490}, Qt::Vertical);
+    }
+#endif
+    QTimer::singleShot(2000, [] {
+        screenshot("Plate-Docks");
+        click("disclosure0");
+        click("disclosure4");
+        widget<QSlider>("thumbnailSize")->setValue(6);
+#ifdef __linux__
+        click("layer1");
+#endif
+        QTimer::singleShot(350, [] {
+#ifdef __linux__
+            auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            require(menu && !menu->findChild<QAction *>("include")->isChecked(),
+                    "title independent by default");
+            screenshot("Plate-Layer-Menu");
+            menu->close();
+#endif
+            frame(3, "full");
+            tile(3, "Main camera")->click();
+            require(delta(canvasTile(3, "Main camera"), a, {12, 16, 240, 116}) < 52,
+                    "full transform immediately updates the camera tile");
+            title("Ari Vega", "Product strategist", 1);
+            image("Midnight");
+            QTimer::singleShot(650, fade);
+        });
+    });
+}
+void compactView() {
+    screenshot("Plate-Small");
+    tile(1, "Jonas Ellis")->click();
+    click("disclosure0");
+    click("disclosure1");
+    click("disclosure4");
+    resizeShots(true);
+    auto labels = layers->findChild<QScrollArea *>()->widget()->findChildren<QLabel *>("summary1");
+    require(labels.size() == 2 && labels[0]->toolTip().contains("Jonas Ellis · Used in Preview") &&
+                labels[1]->toolTip().contains("Maya Chen · Used in Program") &&
+                outline(labels[0]) == outline(widget<QPushButton>("layout3")) &&
+                outline(labels[1]) == outline(widget<QPushButton>("layout0")),
+            "collapsed preview and program");
+    QTimer::singleShot(1000, wideView);
+}
 void continued() {
     require(frames > 3, "raw output");
-
     require(a.pixelColor(6, 6).green() < 165, "A camera pixel");
     checkMatches();
     click("layout3");
     QTimer::singleShot(1200, [] {
         require(delta(a, sample("split-preview")) < 3, "split stays off air");
         checkTiles();
-        screenshot("Plate-Compact");
 #ifdef __linux__
-        window->resize(1840, 1000);
-        auto *obs = static_cast<QMainWindow *>(obs_frontend_get_main_window());
-        auto *scenes = obs->findChild<QDockWidget *>("scenesDock");
-        auto *sources = obs->findChild<QDockWidget *>("sourcesDock");
-        auto *mixer = obs->findChild<QDockWidget *>("mixerDock");
-        auto *transitions = obs->findChild<QDockWidget *>("transitionsDock");
-        if (scenes && sources && mixer && transitions) {
-
-            obs->splitDockWidget(layers, transitions, Qt::Horizontal);
-            obs->resizeDocks({mixer, layers, layouts, transitions}, {325, 720, 218, 230}, Qt::Horizontal);
-            obs->resizeDocks({layers}, {490}, Qt::Vertical);
-        }
+        static_cast<QMainWindow *>(obs_frontend_get_main_window())
+            ->resizeDocks({layers}, {420}, Qt::Vertical);
 #endif
-        QTimer::singleShot(700, [] {
-            screenshot("Plate-Docks");
-#ifdef __linux__
-            click("layer1");
-#endif
-            QTimer::singleShot(350, [] {
-#ifdef __linux__
-                auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
-                require(menu && !menu->findChild<QAction *>("include")->isChecked(),
-                        "title independent by default");
-                screenshot("Plate-Layer-Menu");
-                menu->close();
-#endif
-                frame(3, "full");
-                tile(3, "Main camera")->click();
-                require(delta(canvasTile(3, "Main camera"), a, {12, 16, 240, 116}) < 52,
-                        "full transform immediately updates the camera tile");
-                title("Ari Vega", "Product strategist", 1);
-                image("Midnight");
-                QTimer::singleShot(650, fade);
-            });
-        });
+        resizeShots(false);
+        QTimer::singleShot(1100, compactView);
     });
 }
 #ifdef __linux__
@@ -1085,6 +1138,10 @@ void start() {
             require(tile(2, "Main camera")->accessibleName().contains("Program"),
                     "layer order and tally restored");
             require(tile(1, "Maya Chen")->x() < tile(1, "Jonas Ellis")->x(), "shot order restored");
+            require(widget<QSlider>("thumbnailSize")->value() == 7 &&
+                        widget<QLabel>("summary3")->toolTip().startsWith("Presentation") &&
+                        widget<QToolButton>("disclosure3")->arrowType() == Qt::RightArrow,
+                    "dock preferences restored");
             click("layout0");
             take();
             QTimer::singleShot(1400, [] {

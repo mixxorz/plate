@@ -5,6 +5,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSlider>
 #include <QTimer>
 #include <memory>
 
@@ -15,7 +16,9 @@ class Surface : public QObject {
         QScrollArea *scroll;
         QLabel *status;
         QPushButton *add;
+        QHBoxLayout *bar;
     } layers, layouts;
+    QSlider *thumbnailSize = nullptr;
     std::unique_ptr<Mixer> mix;
     std::unique_ptr<Monitor> monitor;
     QByteArray unavailable;

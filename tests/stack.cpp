@@ -20,6 +20,7 @@ int main() {
         {"id":"2dbd1c58-9030-49b1-af8b-718100851518","name":"Slides"}]})json"));
     CHECK(legacy.memory().size() == 2 && legacy.memory().contains(legacy.layers.first().id) &&
           !legacy.memory().contains(legacy.layers.at(1).id));
+    CHECK(legacy.thumbnailScale == 6 && !legacy.layers.first().collapsed);
     Stack migrated;
     CHECK(migrated.load(legacy.save()) && migrated.memory() == legacy.memory());
     Stack framing;
@@ -48,11 +49,14 @@ int main() {
     CHECK(s.programOrder != s.order());
     CHECK(!s.program[video.id].frame.clip);
     CHECK(s.program[title.id].choice == title.choices.first().id);
+    s.layers.first().collapsed = true;
+    s.thumbnailScale = Stack::maxScale;
     Stack copy;
     CHECK(copy.load(s.save()));
     CHECK(copy.save() == s.save());
     copy.recall(copy.presets.first().layout);
     CHECK(!copy.preview[video.id].frame.clip);
+    CHECK(copy.layers.first().collapsed && copy.thumbnailScale == Stack::maxScale);
     CHECK(copy.preview[title.id].choice == title.choices.last().id);
     copy.reset();
     CHECK(copy.preview == s.program && copy.order() == s.programOrder);

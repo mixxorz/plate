@@ -31,6 +31,7 @@ struct Layer {
     QList<Choice> choices;
     // Keep the persisted flag in its original sense. Only new layers default to independent.
     bool independent = true;
+    bool collapsed = false;
     const Choice *find(const QString &key) const;
 };
 struct Cue {
@@ -52,6 +53,9 @@ struct Stack {
     Layout preview, program;
     QStringList programOrder;
     QString scenes[2], fallback;
+    // Dock preferences never participate in cues or layout recall.
+    static constexpr int minScale = 4, maxScale = 9;
+    int thumbnailScale = 6; // 16 x 9 pixel units
     int live = 1;
     bool fresh = false;
     QStringList order() const;

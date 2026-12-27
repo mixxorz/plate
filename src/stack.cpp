@@ -143,8 +143,11 @@ QByteArray Stack::save() const {
                                        {"id", c.id},
                                        {"title", c.title},
                                        {"frame", c.frame.encode()}});
-        rows.append(QJsonObject{
-            {"name", l.name}, {"id", l.id}, {"choices", choices}, {"independent", l.independent}});
+        rows.append(QJsonObject{{"name", l.name},
+                                {"id", l.id},
+                                {"choices", choices},
+                                {"independent", l.independent},
+                                {"collapsed", l.collapsed}});
     }
     for (auto &p : presets)
         memories.append(QJsonObject{{"name", p.name}, {"layout", encode(p.layout)}});
@@ -153,6 +156,7 @@ QByteArray Stack::save() const {
                                      {"sceneA", scenes[0]},
                                      {"sceneB", scenes[1]},
                                      {"live", live},
+                                     {"thumbnailScale", thumbnailScale},
                                      {"fresh", fresh},
                                      {"layers", rows},
                                      {"presets", memories},
@@ -174,6 +178,7 @@ bool Stack::load(const QByteArray &data, QSize size) {
         s.scenes[0].clear();
         s.scenes[1].clear();
     }
+    s.thumbnailScale = qBound(minScale, root["thumbnailScale"].toInt(s.thumbnailScale), maxScale);
     s.live = root["live"].toInt() == 1 ? 1 : 0;
     s.fresh = root["fresh"].toBool();
     for (auto r : root["layers"].toArray()) {
@@ -183,6 +188,7 @@ bool Stack::load(const QByteArray &data, QSize size) {
             return false;
         // Versions 1 and 2 treated an omitted flag as participating in layouts.
         l.independent = o["independent"].toBool(false);
+        l.collapsed = o["collapsed"].toBool();
         for (auto v : o["choices"].toArray()) {
             auto c = v.toObject();
             Choice ch{c["name"].toString(), c["source"].toString(), c["subtitle"].toString(),

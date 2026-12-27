@@ -13,6 +13,7 @@
 #include <QMessageBox>
 #include <QPainter>
 #include <QScrollBar>
+#include <QSignalBlocker>
 #include <QToolButton>
 #include <obs-frontend-api.h>
 #include <type_traits>
@@ -20,7 +21,7 @@
 namespace plate {
 namespace {
 // Paint over the native button so the host keeps its hover, focus and pressed states.
-template <class Base> class TallyButton final : public Base {
+template <class Base> class Tally final : public Base {
     const bool preview, program;
     void paintEvent(QPaintEvent *event) override {
         Base::paintEvent(event);
@@ -38,14 +39,14 @@ template <class Base> class TallyButton final : public Base {
     }
 
   public:
-    TallyButton(const QString &name, bool pvw, bool pgm) : preview(pvw), program(pgm) {
-        constexpr bool shot = std::is_same_v<Base, QToolButton>;
+    Tally(const QString &name, bool pvw, bool pgm) : preview(pvw), program(pgm) {
+        constexpr bool shot = !std::is_same_v<Base, QPushButton>;
         QStringList labels{name};
         if (preview)
             labels << (shot ? "Used in Preview" : "Matches Preview");
         if (program)
             labels << (shot ? "Used in Program" : "Matches Program");
-        if (shot)
+        if constexpr (std::is_same_v<Base, QToolButton>)
             labels << "Thumbnail shows staged framing";
         auto description = labels.join(" · ");
         this->setAccessibleName(description);
@@ -96,11 +97,11 @@ Surface::Panel Surface::panel(const char *id, const char *name, QString add) {
     p.status = new QLabel;
     p.status->setWordWrap(true);
     v->addWidget(p.status);
-    auto *bar = new QHBoxLayout;
+    p.bar = new QHBoxLayout;
     p.add = new QPushButton(add);
-    bar->addWidget(p.add);
-    bar->addStretch();
-    v->addLayout(bar);
+    p.bar->addWidget(p.add);
+    p.bar->addStretch();
+    v->addLayout(p.bar);
     p.root->resize(add == "Add Layer" ? 580 : 220, 400);
     if (!obs_frontend_add_dock_by_id(id, name, p.root))
         delete p.root;
@@ -111,6 +112,24 @@ Surface::Surface() {
     layers = panel("plate-layers", "Plate Layers", "Add Layer");
     if (!layers.root || !layouts.root)
         return;
+    auto *label = new QLabel("Size");
+    thumbnailSize = new QSlider(Qt::Horizontal);
+    thumbnailSize->setRange(Stack::minScale, Stack::maxScale);
+    thumbnailSize->setMaximumWidth(150);
+    thumbnailSize->setPageStep(1);
+    thumbnailSize->setObjectName("thumbnailSize");
+    thumbnailSize->setAccessibleName("Thumbnail size");
+    thumbnailSize->setToolTip("Resize shot thumbnails in Plate Layers");
+    label->setBuddy(thumbnailSize);
+    layers.bar->addWidget(label);
+    layers.bar->addWidget(thumbnailSize, 2);
+    connect(thumbnailSize, &QSlider::valueChanged, this, [this](int scale) {
+        if (!mix)
+            return;
+        mix->state.thumbnailScale = scale;
+        draw();
+        obs_frontend_save();
+    });
     layers.add->setObjectName("addLayer");
     layouts.add->setObjectName("saveLayout");
     connect(layers.add, &QPushButton::clicked, this, [this] {
@@ -269,6 +288,13 @@ void Surface::draw() {
     auto r = mix->route;
     bool enabled = mix->editable() && unavailable.isEmpty();
     layers.add->setEnabled(enabled);
+    {
+        QSignalBlocker block(thumbnailSize);
+        thumbnailSize->setValue(s.thumbnailScale);
+        thumbnailSize->setEnabled(!s.layers.isEmpty());
+        thumbnailSize->setAccessibleDescription(
+            QString("%1 × %2 pixels").arg(16 * s.thumbnailScale).arg(9 * s.thumbnailScale));
+    }
     bool hasLayers = !s.memory().isEmpty();
     layouts.add->setEnabled(enabled && hasLayers);
     QString info = message;
@@ -358,6 +384,25 @@ void Surface::draw() {
         auto *line = new QHBoxLayout;
         line->setSpacing(4);
         rows->addLayout(line);
+        auto *toggle = new QToolButton;
+        toggle->setObjectName("disclosure" + QString::number(row));
+        toggle->setAutoRaise(true);
+        toggle->setArrowType(l.collapsed ? Qt::RightArrow : Qt::DownArrow);
+        toggle->setFixedSize(22, 24);
+        toggle->setAccessibleName((l.collapsed ? "Expand " : "Collapse ") + l.name);
+        toggle->setToolTip(toggle->accessibleName());
+        line->addWidget(toggle);
+        connect(toggle, &QToolButton::clicked, this, [this, id] {
+            if (!mix)
+                return;
+            auto row = mix->state.order().indexOf(id);
+            if (row < 0)
+                return;
+            auto &layer = mix->state.layers[row];
+            layer.collapsed = !layer.collapsed;
+            draw();
+            obs_frontend_save();
+        });
         auto *eye = new QCheckBox;
         eye->setProperty("visibilityCheckBox", true); // OBS 30
         eye->setProperty("class", "checkbox-icon indicator-visibility");
@@ -395,6 +440,30 @@ void Surface::draw() {
         line->addWidget(options);
         connect(options, &QPushButton::clicked, this,
                 [=] { layerMenu(id, options->mapToGlobal(options->rect().bottomLeft())); });
+        if (l.collapsed) {
+            const auto next = preview ? preview->value(id) : cue;
+            const auto live = program ? program->value(id) : Cue{};
+            const auto onAir = live.visible ? live.choice : QString{};
+            auto summary = [&](const QString &key) {
+                auto *choice = l.find(key);
+                if (!choice)
+                    return;
+                auto *label = new Tally<QLabel>(choice->name, preview && next.visible && key == next.choice,
+                                                key == onAir);
+                label->setObjectName("summary" + QString::number(row));
+                label->setTextFormat(Qt::PlainText);
+                label->setText(label->fontMetrics().elidedText(choice->name, Qt::ElideRight, 104));
+                label->setAlignment(Qt::AlignCenter);
+                label->setMinimumHeight(label->fontMetrics().height() + 8);
+                label->setFixedWidth(label->fontMetrics().horizontalAdvance(label->text()) + 20);
+                line->addWidget(label);
+            };
+            summary(next.choice);
+            if (!onAir.isEmpty() && onAir != next.choice)
+                summary(onAir);
+            line->addStretch();
+            continue;
+        }
         Reorder *shots = nullptr;
         if (enabled && l.choices.size() > 1)
             shots =
@@ -415,7 +484,7 @@ void Surface::draw() {
                 auto c = m->value(id);
                 return c.visible && c.choice == choice.id;
             };
-            auto *btn = new TallyButton<QToolButton>(choice.name, selected(preview), selected(program));
+            auto *btn = new Tally<QToolButton>(choice.name, selected(preview), selected(program));
             btn->setObjectName(QString("shot%1_%2").arg(row).arg(choice.id));
 
             if (shots) {
@@ -428,7 +497,7 @@ void Surface::draw() {
             body->setSpacing(2);
             auto *picture = new QLabel;
             picture->setObjectName("canvas");
-            picture->setFixedSize(96, 54);
+            picture->setFixedSize(16 * s.thumbnailScale, 9 * s.thumbnailScale);
             picture->setAlignment(Qt::AlignCenter);
             body->addWidget(picture);
             picture->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -456,7 +525,7 @@ void Surface::draw() {
     layers.scroll->setWidget(rows->parentWidget());
     if (configured && !enabled) {
         for (auto *b : layers.scroll->widget()->findChildren<QAbstractButton *>())
-            if (b->objectName() != "setup")
+            if (b->objectName() != "setup" && !b->objectName().startsWith("disclosure"))
                 b->setEnabled(false);
     }
     if (monitor)
@@ -472,7 +541,7 @@ void Surface::draw() {
                     return false;
             return true;
         };
-        auto *btn = new TallyButton<QPushButton>(preset.name, matches(preview), matches(program));
+        auto *btn = new Tally<QPushButton>(preset.name, matches(preview), matches(program));
         btn->setMinimumHeight(49);
         auto *body = new QHBoxLayout(btn);
         body->setContentsMargins(12, 3, 5, 3);
