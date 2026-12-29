@@ -57,8 +57,6 @@ class Mixer {
     bool sync();
     bool ready() const;
     bool editable() const;
-    bool canReturn() const;
-    void leave();
     void setup();
     bool stage(const std::function<void(Stack &)> &);
     OBSSceneItem item(const QString &) const;

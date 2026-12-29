@@ -123,13 +123,14 @@ def check(root, cmd, cwd, env, data):
         if launch:
             env["PLATE_RESTART"] = "1"
         run_obs(root, cmd, cwd, env, data, launch)
-        saved = json.loads((root / "basic/scenes/Rehearsal.json").read_text())
+        path = root / "basic/scenes/Rehearsal.json"
+        saved = json.loads(path.read_text())
         stack = json.loads(saved["modules"]["plate"])
         assert len(stack["presets"]) == 4
         layers = stack["layers"]
+        assert "fallback" not in stack and all("name" not in row for row in layers)
         if launch:
             dropped, *layers = layers
-            assert dropped["name"] == "slides"
             assert dropped["choices"][0]["name"] == "slides.png"
             assert not dropped["independent"]
             if sys.platform.startswith("linux"):
@@ -140,17 +141,14 @@ def check(root, cmd, cwd, env, data):
                 full, inset = movie["choices"]
                 assert full["source"] == inset["source"] == recording["uuid"]
                 assert full["frame"] != inset["frame"]
-        assert [row["name"] for row in layers] == [
-            "Brand", "Lower thirds", "Camera", "Slides", "Background"
+        assert [row["choices"][0]["name"] for row in layers] == [
+            "Field", "Maya Chen", "Main camera", "Presentation", "Midnight"
         ]
         assert [c["name"] for c in layers[1]["choices"]][:2] == [
             "Maya Chen", "Jonas Ellis"
         ]
         included = {l["id"] for l in layers if not l["independent"]}
-        assert {l["name"] for l in layers if l["independent"]} == {
-            "Brand",
-            "Lower thirds",
-        }
+        assert [l["independent"] for l in layers] == [True, True, False, False, False]
         assert len(included) == 3 and all(
             set(p["layout"]) == included for p in stack["presets"]
         )
@@ -161,6 +159,19 @@ def check(root, cmd, cwd, env, data):
                            if c["source"] == matches[0]["uuid"]]
             assert len(same_source) == 2 and same_source[0]["frame"] != same_source[1]["frame"]
         assert all(isinstance(tile, str) for p in stack["presets"] for tile in p["layout"].values())
+
+        # Reopen a named collection from the previous build. Only the obsolete
+        # names should disappear. Saved layouts still reference the same tiles.
+        ids = [(row["id"], [c["id"] for c in row["choices"]]) for row in layers]
+        if not launch:
+            original = ids, stack["presets"]
+            for row in layers:
+                row["name"] = "Legacy layer"
+            stack["fallback"] = next(s["uuid"] for s in saved["sources"] if s["name"] == "Rehearsal")
+            saved["modules"]["plate"] = json.dumps(stack)
+            path.write_text(json.dumps(saved))
+        else:
+            assert (ids, stack["presets"]) == original
 
     # Start the audio rehearsal in an empty disposable collection.
     write_profile(root)
@@ -257,6 +268,6 @@ if __name__ == "__main__":
                 source, = [s for s in saved["sources"] if s["uuid"] == tile["source"]]
                 shutil.copy2(source["settings"]["file"], original / graphics / (tile["id"] + ".png"))
                 source.update(id="plate_video", versioned_id="plate_video", settings={"asset": tile["id"]})
-                tile.update(source="", title=layer["name"] == "Maya Chen")
+                tile.update(source="", title=tile["name"] == "Maya Chen.png")
             saved["modules"]["plate"] = json.dumps(stack)
             (original / scene).write_text(json.dumps(saved))

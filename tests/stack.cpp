@@ -13,7 +13,7 @@ using namespace plate;
     } while (false)
 int main() {
     Stack s;
-    Layer title{"Titles"}, video{"Video"};
+    Layer title, video;
     CHECK(!title.independent && !video.independent);
     title.independent = video.independent = true;
     Stack legacy;
@@ -29,6 +29,7 @@ int main() {
     CHECK(legacy.thumbnailScale == 6 && !legacy.layers.first().collapsed);
     Stack migrated;
     CHECK(migrated.load(legacy.save()) && migrated.memory() == legacy.memory());
+    CHECK(migrated.order() == legacy.order() && !legacy.save().contains("Camera"));
     Stack framing;
     CHECK(framing.load(R"json({"version":2,"layers":[],"sceneA":"legacy","preview":{
         "camera":["shot",true,75,25,25,50,true]}})json",

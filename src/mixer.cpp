@@ -487,7 +487,8 @@ bool Mixer::read(obs_source_t *s, Bus &layout, bool draft) {
     }
     for (auto &l : state.layers) {
         Cue cue = layout.value(l.id);
-        int showing = 0;
+        const Choice *first = nullptr;
+        bool overlap = false;
         for (auto &c : l.choices) {
             auto i = byId.value(c.id);
             if (!i) {
@@ -517,12 +518,17 @@ bool Mixer::read(obs_source_t *s, Bus &layout, bool draft) {
                 }
             }
             if (obs_sceneitem_visible(i)) {
-                ++showing;
-                cue.choice = c.id;
+                if (!first) {
+                    first = &c;
+                    cue.choice = c.id;
+                } else if (!overlap) {
+                    problem = QString("“%1” and “%2” share a layer. Leave only one visible.")
+                                  .arg(first->name, c.name);
+                    overlap = true;
+                }
             }
         }
-        if (showing > 1) {
-            problem = "Multiple choices visible in " + l.name + ". Leave one visible.";
+        if (overlap) {
             layout.remove(l.id);
             continue;
         }
@@ -803,29 +809,11 @@ bool Mixer::offAir() const {
            route.preview == 1 - state.live && route.preview != route.program && ready() &&
            !obs_source_active(scene(route.preview));
 }
-bool Mixer::canReturn() const {
-    if (state.fallback.isEmpty())
-        return false;
-    OBSSourceAutoRelease s = obs_get_source_by_uuid(state.fallback.toUtf8());
-    return s && obs_scene_from_source(s) && !obs_source_removed(s) && identify(s) < 0;
-}
-void Mixer::leave() {
-    sync();
-    if (!route.studio || route.busy || !canReturn())
-        return;
-    OBSSourceAutoRelease s = obs_get_source_by_uuid(state.fallback.toUtf8());
-    following = false;
-    obs_frontend_set_current_preview_scene(s);
-    sync();
-}
 void Mixer::setup() {
     sync();
     if (!route.duplicate || route.copies || route.busy)
         return;
     error.clear();
-    OBSSourceAutoRelease previous = obs_frontend_get_current_scene();
-    if (previous && identify(previous) < 0)
-        state.fallback = obs_source_get_uuid(previous);
     bool create = !ready();
     for (int i = 0; i < 2; i++) {
         if (scene(i))

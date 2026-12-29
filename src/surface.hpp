@@ -28,8 +28,6 @@ class Surface : public QObject {
     void setMode(bool);
     void detach();
     bool eventFilter(QObject *, QEvent *) override;
-    QPushButton *returnScene = nullptr;
-    void arrangeFooter();
     QLabel *thumbnailLabel = nullptr;
     QSlider *thumbnailSize = nullptr;
     std::unique_ptr<Mixer> mix;
@@ -48,7 +46,6 @@ class Surface : public QObject {
     QString message;
     bool configured = false, refresh = false;
     void dropFiles(const QStringList &, const QPoint &);
-    void chooseLayers();
     Panel panel(QString);
     void poll();
     void draw();

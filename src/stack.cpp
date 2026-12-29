@@ -172,11 +172,8 @@ QByteArray Stack::save() const {
                                        {"pending", c.pending},
                                        {"mediaAudio", c.nativeAudio},
                                        {"frame", c.frame.encode()}});
-        rows.append(QJsonObject{{"name", l.name},
-                                {"id", l.id},
-                                {"choices", choices},
-                                {"independent", l.independent},
-                                {"collapsed", l.collapsed}});
+        rows.append(QJsonObject{
+            {"id", l.id}, {"choices", choices}, {"independent", l.independent}, {"collapsed", l.collapsed}});
     }
     for (const auto &p : presets) {
         QJsonObject ids;
@@ -185,7 +182,6 @@ QByteArray Stack::save() const {
         memories.append(QJsonObject{{"name", p.name}, {"layout", ids}});
     }
     return QJsonDocument(QJsonObject{{"version", 4},
-                                     {"fallback", fallback},
                                      {"sceneA", scenes[0]},
                                      {"sceneB", scenes[1]},
                                      {"live", live},
@@ -206,7 +202,6 @@ bool Stack::load(const QByteArray &data, QSize size) {
     Stack s;
     s.scenes[0] = root["sceneA"].toString();
     s.scenes[1] = root["sceneB"].toString();
-    s.fallback = root["fallback"].toString();
     if (version < 3) {
         s.scenes[0].clear();
         s.scenes[1].clear();
@@ -216,7 +211,7 @@ bool Stack::load(const QByteArray &data, QSize size) {
     s.fresh = root["fresh"].toBool();
     for (auto r : root["layers"].toArray()) {
         auto o = r.toObject();
-        Layer l{o["name"].toString(), o["id"].toString()};
+        Layer l{o["id"].toString()};
         if (QUuid(l.id).isNull() || s.order().contains(l.id))
             return false;
         // Versions 1 and 2 treated an omitted flag as participating in layouts.

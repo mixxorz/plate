@@ -34,7 +34,7 @@ struct Choice {
     Choice duplicate(QString label) const;
 };
 struct Layer {
-    QString name, id = uid();
+    QString id = uid();
     QList<Choice> choices;
     // Keep the persisted flag in its original sense. New layers participate in layouts.
     bool independent = false;
@@ -62,7 +62,7 @@ struct Stack {
     QList<Preset> presets;
     Bus preview, program;
     QStringList programOrder;
-    QString scenes[2], fallback;
+    QString scenes[2];
     // Dock preferences never participate in cues or layout recall.
     static constexpr int minScale = 4, maxScale = 9;
     int thumbnailScale = 6; // 16 x 9 pixel units

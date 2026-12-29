@@ -895,9 +895,11 @@ void wideView() {
         QTimer::singleShot(350, [] {
 #ifdef __linux__
             auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
-            require(menu && menu->actions().first()->text() == "Lower thirds" &&
-                        menu->findChild<QAction *>("include")->isChecked(),
-                    "keyboard grip menu shows layer name and Hold status");
+            require(menu && menu->actions().size() == 4 &&
+                        menu->actions().first()->text() == "Collapse Layer" &&
+                        menu->findChild<QAction *>("include")->isChecked() &&
+                        !menu->findChild<QAction *>("remove")->isEnabled(),
+                    "grip menu has only collapse, hold and protected removal");
             screenshot("Plate-Layer-Menu");
             menu->close();
 #endif
@@ -979,6 +981,7 @@ void continued() {
             require(layers->widget() == stock && layers->geometry() == geometry, "stock widget and position");
             QTimer::singleShot(600, [] {
                 screenshot("Plate-Off");
+                require(delta(a, sample("plate-off")) < 3, "disabling Plate retains Program");
                 plateMode(true);
 #ifdef __linux__
                 QTimer::singleShot(1000, gridView);
@@ -1039,7 +1042,11 @@ void compareEdit() {
                 "layout recall keeps the tile's most recent native transform");
         require(delta(a, sample("after-drag")) == 0, "native gestures off Program");
         action(0, "remove");
-        dialog<QMessageBox>()->button(QMessageBox::Yes)->click();
+        auto *confirm = dialog<QMessageBox>();
+        require(confirm->text().contains("this layer") &&
+                    confirm->defaultButton() == confirm->button(QMessageBox::Cancel),
+                "layer removal confirms with Cancel as default");
+        confirm->button(QMessageBox::Yes)->click();
         auto *l = widget<QPushButton>("layout4");
         QMetaObject::invokeMethod(l, "customContextMenuRequested", Qt::DirectConnection,
                                   Q_ARG(QPoint, QPoint()));
@@ -1052,7 +1059,7 @@ void compareEdit() {
     });
 }
 void editInput() {
-    enter("addLayer", "Graphics");
+    click("addLayer");
     hoverAdd(0);
     auto *m = qobject_cast<QMenu *>(QApplication::activePopupWidget());
     require(m, "source menu");
@@ -1121,12 +1128,12 @@ void live() {
 
 void arrange() {
     click("setup");
-    enter("addLayer", "Background");
+    click("addLayer");
     enter("source", "Midnight");
     require(widget<QPushButton>("saveLayout")->isEnabled(), "new layers participate by default");
-    enter("addLayer", "Camera");
+    click("addLayer");
     enter("source", "Main camera");
-    enter("addLayer", "Slides");
+    click("addLayer");
     enter("source", "Presentation");
     click("clearLayer0");
     enter("saveLayout", "Camera");
@@ -1149,11 +1156,11 @@ void arrange() {
     for (int row = 0; row < 3; ++row)
         action(row, "include");
     click("layout0");
-    enter("addLayer", "Lower thirds");
+    click("addLayer");
     action(0, "include");
     enter("source", "Jonas Ellis");
     enter("source", "Maya Chen");
-    enter("addLayer", "Brand");
+    click("addLayer");
     action(0, "include");
     enter("source", "Field");
 
@@ -1287,8 +1294,9 @@ void handoff() {
     require(jonas && maya && obs_sceneitem_visible(maya), "native title items");
     obs_sceneitem_set_visible(jonas, true);
     plateMode(true);
-    require(!widget<QPushButton>("layout0")->isEnabled() &&
-                widget<QLabel>("plateStatus")->text().contains("Multiple choices") &&
+    auto warning = widget<QLabel>("plateStatus")->text();
+    require(!widget<QPushButton>("layout0")->isEnabled() && warning.contains("Maya Chen") &&
+                warning.contains("Jonas Ellis") && !warning.contains("Legacy layer") &&
                 obs_sceneitem_visible(jonas) && obs_sceneitem_visible(maya),
             "overlapping choices require reconciliation");
     screenshot("Plate-Conflict");
@@ -1450,11 +1458,11 @@ void audioStep(int step = 0) {
         obs_source_set_volume(device, .5f);
         OBSSourceAutoRelease base = obs_source_create("image_source", "Backdrop", nullptr, nullptr);
         require(base && obs_scene_add(bank, base), "base input");
-        enter("addLayer", "Base");
+        click("addLayer");
         require(!widget<QPushButton>("saveLayout")->isEnabled(), "empty layer cannot create a layout");
         enter("source", "Backdrop");
         click("clearLayer0");
-        enter("addLayer", "Video");
+        click("addLayer");
         enter("source", "Movie");
         enter("saveLayout", "Wide");
         duplicate(0, "Inset");
@@ -1552,8 +1560,8 @@ void swapTake(int pass) {
     QTimer::singleShot(400, [=] {
         auto *timer = new QTimer(window);
         timer->setTimerType(Qt::PreciseTimer);
-        QPointer<QPushButton> back = widget<QPushButton>("returnScene");
-        const auto rect = back->geometry();
+        QPointer<QPushButton> save = widget<QPushButton>("saveLayout");
+        const auto rect = save->geometry();
         auto *button = widget<QPushButton>(blue ? "layout1" : "layout0");
         const auto initial = button->accessibleName();
         require(initial.contains("Matches Preview") && !initial.contains("Matches Program"), "staged tally");
@@ -1570,7 +1578,7 @@ void swapTake(int pass) {
             require(showing ? !swapped : swap, "Preview reversed or swapped unexpectedly");
             swapped = !showing;
             if (!transition()->isEnabled()) {
-                require(back && back->isVisible() && (pass == 2 || back->geometry() == rect),
+                require(save && save->isVisible() && (pass == 2 || save->geometry() == rect),
                         "controls stay put during Take");
                 require(button->accessibleName() == initial, "tally held during Take");
             }
@@ -1675,7 +1683,7 @@ void swapTest() {
     obs_frontend_set_preview_program_mode(true);
     QTimer::singleShot(900, [] {
         click("setup");
-        enter("addLayer", "Color");
+        click("addLayer");
         click("clearLayer0");
         require(!widget<QPushButton>("saveLayout")->isEnabled(), "clear is not a source");
         for (auto name : {"Red", "Blue"}) {
@@ -1754,13 +1762,20 @@ void start() {
             take();
             QTimer::singleShot(1400, [] {
                 require(delta(sample("recalled"), QImage(dir + "/A.png")) < 4, "camera recalled");
-                click("returnScene");
-                QTimer::singleShot(450, [] {
+                plateMode(false);
+                OBSSourceAutoRelease normal = obs_get_source_by_name("Rehearsal");
+                require(normal, "ordinary scene available");
+                obs_frontend_set_current_preview_scene(normal);
+                QTimer::singleShot(650, [] {
+                    OBSSourceAutoRelease preview = obs_frontend_get_current_preview_scene();
+                    require(preview && !qstrcmp(obs_source_get_name(preview), "Rehearsal"),
+                            "native scene staged with Plate off");
                     require(delta(sample("before-fallback"), QImage(dir + "/A.png")) < 4,
                             "fallback only staged");
                     take();
                     QTimer::singleShot(1200, [] {
                         require(sample("fallback").pixelColor(6, 6).green() < 10, "normal scene output");
+                        plateMode(true);
                         click("setup");
                         QTimer::singleShot(450, [] {
                             click("layout0");

@@ -1,7 +1,6 @@
 #include "surface.hpp"
 #include "reorder.hpp"
 #include <QApplication>
-#include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QDockWidget>
 #include <QDropEvent>
@@ -308,22 +307,10 @@ Surface::Surface() {
         obs_frontend_save();
     });
     layers.add->setObjectName("addLayer");
-    returnScene = new QPushButton("Preview Original");
-    returnScene->setObjectName("returnScene");
-    returnScene->setToolTip("Stage your previous OBS scene. Use Transition to take it.");
-    layouts.bar->addWidget(returnScene);
-    connect(returnScene, &QPushButton::clicked, this, [this] {
-        if (mix) {
-            mix->leave();
-            draw();
-        }
-    });
     layouts.add->setObjectName("saveLayout");
     connect(layers.add, &QPushButton::clicked, this, [this] {
-        ask("Layer name", {}, [this](QString n) {
-            stage([&](Stack &s) { s.layers.prepend(Layer{n}); });
-            reveal(layers.scroll, "sourceTail0");
-        });
+        stage([](Stack &s) { s.layers.prepend(Layer{}); });
+        reveal(layers.scroll, "sourceTail0");
     });
     connect(layouts.add, &QPushButton::clicked, this, [this] {
         ask("Layout name", {}, [this](QString n) {
@@ -338,12 +325,6 @@ Surface::Surface() {
     });
     connect(&timer, &QTimer::timeout, this, &Surface::poll);
 }
-void Surface::arrangeFooter() {
-    int minimum = layouts.add->sizeHint().width() + returnScene->sizeHint().width() + 20;
-    layouts.bar->setDirection(!returnScene->isHidden() && layouts.root->width() < minimum
-                                  ? QBoxLayout::TopToBottom
-                                  : QBoxLayout::LeftToRight);
-}
 // Do not take ownership of OBS's scene list or source model. They must
 // remain connected to the canvas and retain their original QObject parents.
 bool Surface::eventFilter(QObject *object, QEvent *event) {
@@ -351,8 +332,6 @@ bool Surface::eventFilter(QObject *object, QEvent *event) {
         object->objectName().startsWith("sourceTail") &&
         (!mix || mix->route.busy || !layers.add->isEnabled()))
         return true;
-    if (object == layouts.root && event->type() == QEvent::Resize)
-        arrangeFooter();
     if (mix && mix->route.busy &&
         (qobject_cast<QAbstractButton *>(object) || object->property("plateLayerId").isValid()) &&
         (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick ||
@@ -695,17 +674,12 @@ void Surface::draw() {
         else if (!hasLayers && !held)
             hint = "Add sources in Plate Layers, then save Preview as a layout.";
         else if (!hasLayers)
-            hint = "Choose which held layers to include in layouts.";
+            hint = "Right-click a layer grip and uncheck Hold Across Layouts to save a layout.";
         else if (s.presets.isEmpty())
             hint = "Save the current tile selections. Click a layout to recall them in Preview.";
     }
     layouts.status->setText(hint);
     layouts.status->setVisible(!hint.isEmpty());
-    if (enabled && !hasLayers && held) {
-        auto *choose = new QPushButton("Choose Layers…");
-        list->addWidget(choose);
-        connect(choose, &QPushButton::clicked, this, &Surface::chooseLayers);
-    }
     if (!layers.root->isVisible() && unavailable.isEmpty()) {
         auto *open = new QPushButton("Show Layers");
         list->addWidget(open);
@@ -744,8 +718,6 @@ void Surface::draw() {
             }
         });
     }
-    returnScene->setVisible(enabled && r.program >= 0 && mix->canReturn());
-    arrangeFooter();
     auto *preview = bus(s, r.preview), *program = bus(s, r.program);
     const auto &draft = s.fresh ? s.program : s.preview;
     auto *body = rows->parentWidget();
@@ -774,9 +746,9 @@ void Surface::draw() {
         grip->setFixedWidth(24);
         grip->setEnabled(enabled);
         grip->setFocusPolicy(Qt::TabFocus);
-        grip->setAccessibleName(l.name + " layer options");
-        grip->setToolTip(l.name + (l.independent ? " · Held across layouts" : " · Included in layouts") +
-                         "\nRight-click for layer options" + (order ? " · Drag to reorder" : ""));
+        grip->setAccessibleName(QString("Layer %1 options").arg(row + 1));
+        QString hint = l.independent ? "Held across layouts" : "Included in layouts";
+        grip->setToolTip(hint + "\nRight-click for layer options" + (order ? " · Drag to reorder" : ""));
         grip->setObjectName("layerGrip" + QString::number(row));
         grip->setProperty("plateLayerId", id);
         grip->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -809,10 +781,11 @@ void Surface::draw() {
             line->addStretch();
             continue;
         }
-        auto *clear = new Tally<QToolButton>("Clear " + l.name, preview && staged.isEmpty(),
+        auto *clear = new Tally<QToolButton>("Clear Layer", preview && staged.isEmpty(),
                                              program && onAir.isEmpty(), true);
         clear->setObjectName("clearLayer" + QString::number(row));
         auto *icon = tileFace(clear, "Clear", s.thumbnailScale);
+        clear->setAccessibleName(QString("Layer %1, ").arg(row + 1) + clear->accessibleName());
         icon->setPixmap(clearIcon(icon->size()));
         line->addWidget(clear);
         connect(clear, &QToolButton::clicked, this,
@@ -866,7 +839,7 @@ void Surface::draw() {
         tail->setObjectName("sourceTail" + QString::number(row));
         tail->setEnabled(enabled);
         tail->installEventFilter(this);
-        tail->setAccessibleName("Add Source to " + l.name);
+        tail->setAccessibleName(QString("Add Source to layer %1").arg(row + 1));
         auto *add = tail->add;
         add->setObjectName("addSource" + QString::number(row));
         add->setAccessibleName(tail->accessibleName());
@@ -1065,9 +1038,6 @@ void Surface::layerMenu(QString id, QPoint point) {
     auto *m = new QMenu(layers.root);
     m->setAttribute(Qt::WA_DeleteOnClose);
     editor = m;
-    // Some OBS styles render addSection as a nameless separator.
-    m->addAction(QString(s.layers.at(i).name).replace("&", "&&"))->setEnabled(false);
-    m->addSeparator();
     menuAction(m, "collapse", s.layers.at(i).collapsed ? "Expand Layer" : "Collapse Layer", [this, id] {
         if (!mix || !mix->editable())
             return;
@@ -1085,24 +1055,15 @@ void Surface::layerMenu(QString id, QPoint point) {
     include->setCheckable(true);
     include->setChecked(s.layers.at(i).independent);
     m->addSeparator();
-    menuAction(m, "rename", "Rename Layer…", [=, name = s.layers.at(i).name] {
-        ask("Layer name", name, [=](QString n) { editLayer(id, [&](Layer &l, Cue &) { l.name = n; }); });
+    auto *remove = menuAction(m, "remove", "Remove Layer…", [=, empty = s.layers.at(i).choices.isEmpty()] {
+        confirmRemoval(empty ? "Remove this empty layer?"
+                             : "Remove this layer and all its tiles from every layout? This can’t be undone.",
+                       [=](Stack &s) { s.erase(id); });
     });
-    auto move = [=](int by) {
-        stage([&](Stack &s) {
-            int from = s.order().indexOf(id);
-            if (from >= 0 && from + by >= 0 && from + by < s.layers.size())
-                s.layers.move(from, from + by);
-        });
-    };
-    menuAction(m, "up", "Move Up", [=] { move(-1); })->setEnabled(i > 0);
-    menuAction(m, "down", "Move Down", [=] { move(1); })->setEnabled(i + 1 < s.layers.size());
-    menuAction(m, "remove", s.program.value(id).visible ? "Remove Layer (on Program)" : "Remove Layer…",
-               [=, label = s.layers.at(i).name] {
-                   confirmRemoval("Remove layer “" + label + "” and its tiles from all layouts?",
-                                  [=](Stack &s) { s.erase(id); });
-               })
-        ->setEnabled(!s.program.value(id).visible);
+    if (s.program.value(id).visible) {
+        remove->setText("Remove Layer (on Program)");
+        remove->setEnabled(false);
+    }
     m->popup(point);
 }
 void Surface::presetMenu(int i, QPoint point) {
@@ -1220,7 +1181,7 @@ void Surface::ask(QString title, QString value, std::function<void(QString)> don
 void Surface::addChoice(QString id, Choice c) {
     stage([&](Stack &s) {
         if (id.isEmpty()) {
-            Layer layer{QFileInfo(c.name).completeBaseName()};
+            Layer layer;
             id = layer.id;
             s.layers.prepend(layer);
         }
@@ -1250,39 +1211,6 @@ void Surface::selectNewTile(const QString &layer) {
     auto choice = mix->state.preview.value(layer).choice;
     mix->select(choice);
     reveal(layers.scroll, QString("shot%1_%2").arg(mix->state.order().indexOf(layer)).arg(choice));
-}
-void Surface::chooseLayers() {
-    if (!mix)
-        return;
-    auto *d = new QDialog(layouts.root);
-    editor = d;
-    d->setAttribute(Qt::WA_DeleteOnClose);
-    d->setWindowTitle("Layers to recall in layouts");
-    auto *v = new QVBoxLayout(d);
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-    buttons->button(QDialogButtonBox::Ok)->setEnabled(false);
-    for (const auto &l : mix->state.layers) {
-        auto *check = new QCheckBox(l.name);
-        check->setObjectName(l.id);
-        v->addWidget(check);
-        connect(check, &QCheckBox::toggled, d, [d, buttons] {
-            bool any = false;
-            for (auto *box : d->findChildren<QCheckBox *>())
-                any |= box->isChecked();
-            buttons->button(QDialogButtonBox::Ok)->setEnabled(any);
-        });
-    }
-    v->addWidget(buttons);
-    connect(buttons, &QDialogButtonBox::accepted, d, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, d, &QDialog::reject);
-    connect(d, &QDialog::accepted, this, [this, d] {
-        stage([&](Stack &s) {
-            for (auto &l : s.layers)
-                if (auto *check = d->findChild<QCheckBox *>(l.id); check && check->isChecked())
-                    l.independent = false;
-        });
-    });
-    d->open();
 }
 void Surface::dropFiles(const QStringList &paths, const QPoint &pos) {
     QString target;
