@@ -395,11 +395,34 @@ template <class T> T *dialog() {
     require(false, "dialog");
     return nullptr;
 }
+void gripMenu(int row, bool keyboard = false) {
+    auto *grip = widget<QLabel>("layerGrip" + QString::number(row));
+    if (keyboard) {
+        QKeyEvent key(QEvent::KeyPress, Qt::Key_F10, Qt::ShiftModifier);
+        QApplication::sendEvent(grip, &key);
+        return;
+    }
+    auto pos = grip->rect().center();
+    QContextMenuEvent menu(QContextMenuEvent::Mouse, pos, grip->mapToGlobal(pos));
+    QApplication::sendEvent(grip, &menu);
+}
+void hoverAdd(int row) {
+    auto *tail = widget<QWidget>("sourceTail" + QString::number(row));
+    auto *add = tail->findChild<QPushButton *>();
+    auto bounds = tail->geometry();
+    QEvent leave(QEvent::Leave);
+    QApplication::sendEvent(tail, &leave);
+    require(add && !add->isVisible(), "Add Source hidden outside lane");
+    QEnterEvent enter({}, {}, {});
+    QApplication::sendEvent(tail, &enter);
+    require(add->isVisible() && add->isEnabled() && tail->geometry() == bounds, "stable Add Source hover");
+    add->click();
+}
 void action(int row, QString key) {
     if (key == "source")
-        click("addSource" + QString::number(row));
-    else if (key == "include" || key == "remove")
-        click("layer" + QString::number(row));
+        hoverAdd(row);
+    else if (key == "include" || key == "remove" || key == "collapse")
+        gripMenu(row);
     else {
         QApplication::processEvents();
         for (auto *b : window->findChildren<QToolButton *>())
@@ -667,7 +690,7 @@ void reorder() {
         std::lock_guard guard(frameLock);
         reference = latest;
     }
-    click("disclosure2");
+    action(2, "collapse");
     widget<QSlider>("thumbnailSize")->setValue(7);
     require(tile(1, "Maya Chen")->findChild<QLabel *>("canvas")->size() == QSize(112, 63),
             "resize before drag");
@@ -845,7 +868,7 @@ void resizeShots(bool large) {
 }
 void wideView() {
     screenshot("Plate-Large");
-    click("disclosure1");
+    action(1, "collapse");
     tile(1, "Maya Chen")->click();
 #ifdef __linux__
     window->resize(1840, 1000);
@@ -863,17 +886,18 @@ void wideView() {
 #endif
     QTimer::singleShot(2000, [] {
         screenshot("Plate-Docks");
-        click("disclosure0");
-        click("disclosure4");
+        action(0, "collapse");
+        action(4, "collapse");
         widget<QSlider>("thumbnailSize")->setValue(6);
 #ifdef __linux__
-        click("layer1");
+        gripMenu(1, true);
 #endif
         QTimer::singleShot(350, [] {
 #ifdef __linux__
             auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
-            require(menu && menu->findChild<QAction *>("include")->isChecked(),
-                    "title explicitly independent");
+            require(menu && menu->actions().first()->text() == "Lower thirds" &&
+                        menu->findChild<QAction *>("include")->isChecked(),
+                    "keyboard grip menu shows layer name and Hold status");
             screenshot("Plate-Layer-Menu");
             menu->close();
 #endif
@@ -899,9 +923,9 @@ void wideView() {
 void compactView() {
     screenshot("Plate-Small");
     tile(1, "Jonas Ellis")->click();
-    click("disclosure0");
-    click("disclosure1");
-    click("disclosure4");
+    action(0, "collapse");
+    action(1, "collapse");
+    action(4, "collapse");
     resizeShots(true);
     auto labels = layers->findChild<QWidget *>("plate-layers")
                       ->findChild<QScrollArea *>()
@@ -1029,7 +1053,7 @@ void compareEdit() {
 }
 void editInput() {
     enter("addLayer", "Graphics");
-    click("addSource0");
+    hoverAdd(0);
     auto *m = qobject_cast<QMenu *>(QApplication::activePopupWidget());
     require(m, "source menu");
     auto *add = m->findChild<QAction *>("image_source");
@@ -1617,6 +1641,14 @@ void cancelTbar() {
     bar->setValue(bar->maximum() / 2);
     QTimer::singleShot(1050, [=] {
         check(true);
+        gripMenu(0);
+        require(!QApplication::activePopupWidget(), "grip menu blocked during Take");
+        auto *tail = widget<QWidget>("sourceTail0");
+        QEvent leave(QEvent::Leave);
+        QEnterEvent enter({}, {}, {});
+        QApplication::sendEvent(tail, &leave);
+        QApplication::sendEvent(tail, &enter);
+        require(!tail->findChild<QPushButton *>()->isVisible(), "no new hover controls during Take");
         auto mid = sample("manual").pixelColor(160, 90);
         require(mid.red() > 40 && mid.blue() > 40, "partially mixed output");
         bar->setValue(0);
@@ -1716,7 +1748,7 @@ void start() {
             require(tile(1, "Maya Chen")->x() < tile(1, "Jonas Ellis")->x(), "shot order restored");
             require(widget<QSlider>("thumbnailSize")->value() == 7 &&
                         widget<QLabel>("summary3")->toolTip().startsWith("Split slides") &&
-                        widget<QToolButton>("disclosure3")->arrowType() == Qt::RightArrow,
+                        !layers->findChild<QWidget *>("sourceTail3"),
                     "dock preferences restored");
             click("layout0");
             take();

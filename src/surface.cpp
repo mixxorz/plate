@@ -7,6 +7,7 @@
 #include <QDropEvent>
 #include <QFileInfo>
 #include <QInputDialog>
+#include <QKeyEvent>
 #include <QMainWindow>
 #include <QMenu>
 #include <QMessageBox>
@@ -93,15 +94,72 @@ class LayoutName final : public QLabel {
 };
 
 class Grip final : public QLabel {
+    void keyPressEvent(QKeyEvent *e) override {
+        if ((e->key() == Qt::Key_F10 && e->modifiers() == Qt::ShiftModifier) || e->key() == Qt::Key_Space) {
+            customContextMenuRequested(rect().center());
+            return;
+        }
+        QLabel::keyPressEvent(e);
+    }
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
+        if (hasFocus()) {
+            p.setPen(palette().color(QPalette::Highlight));
+            p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(rect().adjusted(1, 1, -1, -1), 3, 3);
+        }
         p.setPen(Qt::NoPen);
         p.setBrush(palette().color(QPalette::WindowText));
         p.setOpacity(.58);
         for (int x : {-3, 3})
             for (int y : {-6, 0, 6})
                 p.drawEllipse(rect().center() + QPoint(x, y), 2, 2);
+    }
+};
+
+// Reserve the button's space even when hidden. The whole unused end of a
+// lane owns hover, including the button, so crossing into it never closes it.
+class SourceTail final : public QLabel {
+    QScrollArea *scroll;
+    void alignButton() {
+        // A longer neighbouring lane may have scrolled this lane to the left.
+        int left = scroll->horizontalScrollBar()->value() - x();
+        int offset = qBound(4, left + 4, width() - add->width());
+        add->move(offset, (height() - add->height()) / 2);
+        setIndent(offset);
+    }
+    void resizeEvent(QResizeEvent *) override { alignButton(); }
+    void enterEvent(QEnterEvent *) override { add->show(); }
+    void leaveEvent(QEvent *) override { add->setVisible(hasFocus()); }
+    void focusInEvent(QFocusEvent *) override { add->show(); }
+    void focusOutEvent(QFocusEvent *) override { add->setVisible(underMouse()); }
+    void keyPressEvent(QKeyEvent *e) override {
+        if (e->key() == Qt::Key_Space || e->key() == Qt::Key_Return)
+            add->click();
+        else
+            QLabel::keyPressEvent(e);
+    }
+    void paintEvent(QPaintEvent *e) override {
+        if (add->isHidden())
+            QLabel::paintEvent(e);
+    }
+
+  public:
+    QPushButton *add;
+    SourceTail(QScrollArea *area, bool empty) : scroll(area) {
+        setFocusPolicy(Qt::TabFocus);
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        if (empty) {
+            setText("Hover to add");
+            setForegroundRole(QPalette::PlaceholderText);
+        }
+        add = new QPushButton("Add Source", this);
+        add->setFocusPolicy(Qt::NoFocus);
+        add->hide();
+        add->adjustSize();
+        setMinimumSize(add->size() + QSize(8, 0));
+        connect(scroll->horizontalScrollBar(), &QScrollBar::valueChanged, this, [this] { alignButton(); });
     }
 };
 
@@ -264,7 +322,7 @@ Surface::Surface() {
     connect(layers.add, &QPushButton::clicked, this, [this] {
         ask("Layer name", {}, [this](QString n) {
             stage([&](Stack &s) { s.layers.prepend(Layer{n}); });
-            reveal(layers.scroll, "addSource0");
+            reveal(layers.scroll, "sourceTail0");
         });
     });
     connect(layouts.add, &QPushButton::clicked, this, [this] {
@@ -289,9 +347,14 @@ void Surface::arrangeFooter() {
 // Do not take ownership of OBS's scene list or source model. They must
 // remain connected to the canvas and retain their original QObject parents.
 bool Surface::eventFilter(QObject *object, QEvent *event) {
+    if ((event->type() == QEvent::Enter || event->type() == QEvent::FocusIn) &&
+        object->objectName().startsWith("sourceTail") &&
+        (!mix || mix->route.busy || !layers.add->isEnabled()))
+        return true;
     if (object == layouts.root && event->type() == QEvent::Resize)
         arrangeFooter();
-    if (mix && mix->route.busy && qobject_cast<QAbstractButton *>(object) &&
+    if (mix && mix->route.busy &&
+        (qobject_cast<QAbstractButton *>(object) || object->property("plateLayerId").isValid()) &&
         (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick ||
          event->type() == QEvent::KeyPress || event->type() == QEvent::ContextMenu))
         return true;
@@ -707,63 +770,22 @@ void Surface::draw() {
             separator->setForegroundRole(QPalette::Mid);
             group->insertWidget(0, separator);
         }
-        auto *toggle = new QToolButton;
-        toggle->setObjectName("disclosure" + QString::number(row));
-        toggle->setAutoRaise(true);
-        toggle->setArrowType(l.collapsed ? Qt::RightArrow : Qt::DownArrow);
-        toggle->setFixedSize(22, 24);
-        toggle->setAccessibleName((l.collapsed ? "Expand " : "Collapse ") + l.name);
-        toggle->setToolTip(toggle->accessibleName());
         auto *grip = new Grip;
-        grip->setFixedWidth(18);
-        grip->setAccessibleName(l.name);
-        grip->setToolTip(l.name + (l.independent ? " · Held across layouts" : " · Included in layouts"));
+        grip->setFixedWidth(24);
+        grip->setEnabled(enabled);
+        grip->setFocusPolicy(Qt::TabFocus);
+        grip->setAccessibleName(l.name + " layer options");
+        grip->setToolTip(l.name + (l.independent ? " · Held across layouts" : " · Included in layouts") +
+                         "\nRight-click for layer options" + (order ? " · Drag to reorder" : ""));
         grip->setObjectName("layerGrip" + QString::number(row));
         grip->setProperty("plateLayerId", id);
-        if (order) {
-            grip->setToolTip(grip->toolTip() + " · Drag to reorder layers");
+        grip->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(grip, &QWidget::customContextMenuRequested, this,
+                [=](QPoint pt) { layerMenu(id, grip->mapToGlobal(pt)); });
+        if (order)
             order->add(grip);
-        }
+        grip->installEventFilter(this);
         line->addWidget(grip);
-        line->addWidget(toggle);
-        connect(toggle, &QToolButton::clicked, this, [this, id] {
-            if (!mix)
-                return;
-            auto row = mix->state.order().indexOf(id);
-            if (row < 0)
-                return;
-            auto &layer = mix->state.layers[row];
-            layer.collapsed = !layer.collapsed;
-            draw();
-            obs_frontend_save();
-        });
-        QBoxLayout *tools = line;
-        if (!l.collapsed) {
-            tools = new QVBoxLayout;
-            tools->setAlignment(Qt::AlignVCenter);
-            tools->setSpacing(3);
-            line->addLayout(tools);
-        }
-        auto *options = optionsButton(l.name);
-        options->setObjectName("layer" + QString::number(row));
-        tools->addWidget(options);
-        connect(options, &QPushButton::clicked, this,
-                [=] { layerMenu(id, options->mapToGlobal(options->rect().bottomLeft())); });
-        auto *add = new QPushButton;
-        const bool empty = !l.collapsed && l.choices.isEmpty();
-        if (empty) {
-            add->setText("Add Source");
-        } else {
-            add->setProperty("themeID", "addIconSmall");
-            add->setProperty("class", "icon-plus");
-            add->setFixedWidth(28);
-            tools->addWidget(add);
-        }
-        add->setObjectName("addSource" + QString::number(row));
-        add->setAccessibleName("Add Source to " + l.name);
-        add->setToolTip(add->accessibleName());
-        connect(add, &QPushButton::clicked, this,
-                [=] { sourceMenu(id, add->mapToGlobal(add->rect().bottomLeft())); });
         const auto next = preview ? preview->value(id) : cue;
         const auto live = program ? program->value(id) : Cue{};
         const auto staged = next.visible ? next.choice : QString{};
@@ -793,8 +815,6 @@ void Surface::draw() {
         auto *icon = tileFace(clear, "Clear", s.thumbnailScale);
         icon->setPixmap(clearIcon(icon->size()));
         line->addWidget(clear);
-        if (empty)
-            line->addWidget(add);
         connect(clear, &QToolButton::clicked, this,
                 [this, id] { editLayer(id, [](Layer &, Cue &next) { next.visible = false; }); });
         Reorder *shots = nullptr;
@@ -842,13 +862,23 @@ void Surface::draw() {
             connect(btn, &QWidget::customContextMenuRequested, this,
                     [=, key = choice.id](QPoint pt) { tileMenu(id, btn->mapToGlobal(pt), key); });
         }
-        line->addStretch();
+        auto *tail = new SourceTail(layers.scroll, enabled && l.choices.isEmpty());
+        tail->setObjectName("sourceTail" + QString::number(row));
+        tail->setEnabled(enabled);
+        tail->installEventFilter(this);
+        tail->setAccessibleName("Add Source to " + l.name);
+        auto *add = tail->add;
+        add->setObjectName("addSource" + QString::number(row));
+        add->setAccessibleName(tail->accessibleName());
+        connect(add, &QPushButton::clicked, this,
+                [=] { sourceMenu(id, add->mapToGlobal(add->rect().bottomLeft())); });
+        line->addWidget(tail, 1);
     }
     layers.scroll->setWidget(rows->parentWidget());
     if (configured && !enabled) {
         for (auto *b : layers.scroll->widget()->findChildren<QAbstractButton *>())
             if (b->objectName() != "setup" && b->objectName() != "restoreNative" &&
-                !b->objectName().startsWith("disclosure") && b->objectName() != "enableStudio")
+                b->objectName() != "enableStudio")
                 b->setEnabled(false);
     }
     if (monitor)
@@ -898,6 +928,8 @@ void Surface::draw() {
             b->installEventFilter(this);
 }
 void Surface::sourceMenu(QString id, QPoint point) {
+    if (!mix || !mix->editable())
+        return;
     auto *m = new QMenu(layers.root);
     m->setAttribute(Qt::WA_DeleteOnClose);
     editor = m;
@@ -1024,7 +1056,7 @@ void Surface::tileMenu(QString id, QPoint point, QString choice) {
     m->popup(point);
 }
 void Surface::layerMenu(QString id, QPoint point) {
-    if (!mix)
+    if (!mix || !mix->editable())
         return;
     auto &s = mix->state;
     int i = s.order().indexOf(id);
@@ -1033,7 +1065,20 @@ void Surface::layerMenu(QString id, QPoint point) {
     auto *m = new QMenu(layers.root);
     m->setAttribute(Qt::WA_DeleteOnClose);
     editor = m;
-    m->addSection(s.layers.at(i).name);
+    // Some OBS styles render addSection as a nameless separator.
+    m->addAction(QString(s.layers.at(i).name).replace("&", "&&"))->setEnabled(false);
+    m->addSeparator();
+    menuAction(m, "collapse", s.layers.at(i).collapsed ? "Expand Layer" : "Collapse Layer", [this, id] {
+        if (!mix || !mix->editable())
+            return;
+        int row = mix->state.order().indexOf(id);
+        if (row < 0)
+            return;
+        auto &layer = mix->state.layers[row];
+        layer.collapsed = !layer.collapsed;
+        draw();
+        obs_frontend_save();
+    });
     auto *include = menuAction(m, "include", "Hold Across Layouts", [=] {
         editLayer(id, [](Layer &l, Cue &) { l.independent = !l.independent; });
     });
