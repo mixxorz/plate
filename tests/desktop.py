@@ -195,6 +195,8 @@ for tag, files in json.loads(Path("tests/downloads.json").read_text()).items():
                 root = Path(os.environ["APPDATA"]) / "obs-studio"
                 prepare(root)
                 run("7z", "x", "-y", archive, "-o" + str(base))
+                # OBS 33 no longer ships the loose plugin folder used by the test driver.
+                (base / "obs-plugins/64bit").mkdir(parents=True, exist_ok=True)
                 shutil.copy2(build / "plate-test.dll", base / "obs-plugins/64bit")
                 cwd = base / "bin/64bit"
                 cmd = [cwd / "obs64.exe"]
