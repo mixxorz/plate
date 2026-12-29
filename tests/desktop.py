@@ -55,7 +55,9 @@ def mac_install(root, package):
             assert plistlib.load(f)["CFBundleVersion"] == version
         run("codesign", "--verify", "--strict", bundle)
 
-    remove = lambda: shutil.rmtree(bundle)
+    def remove():
+        shutil.rmtree(bundle)
+
     install()
     remove()
     run("ditto", package / "plate.plugin", bundle)
@@ -76,8 +78,10 @@ def windows_install(base, tag):
     uninstall = Path(os.environ["ProgramW6432"]) / "Plate for OBS Studio/unins000.exe"
     assert not any(p.exists() for p in (current, old, manual, uninstall))
     run("powershell", "-NoProfile", "-Command",
-        "if ((Get-Item ./plate-windows-x64-setup.exe).VersionInfo.FileVersion -ne '"
-        + version + ".0') {throw 'Setup version mismatch'}")
+        "$v = (Get-Item ./plate-windows-x64-setup.exe).VersionInfo; "
+        "$parts = $v.FileMajorPart,$v.FileMinorPart,$v.FileBuildPart,$v.FilePrivatePart; "
+        "$actual = $parts -join '.'; Write-Host 'Setup version' $actual; "
+        "if ($actual -ne '" + version + ".0') {throw 'Setup version mismatch'}")
     marker = base / "portable_mode.txt"
     marker.touch()
     assert subprocess.run([setup, *silent, f"/DIR={base}"], timeout=60).returncode != 0
@@ -85,7 +89,13 @@ def windows_install(base, tag):
     marker.unlink()
 
     def install():
-        run(setup, *silent, f"/DIR={base}")
+        log = base / "setup.log"
+        try:
+            run(setup, *silent, f"/DIR={base}", f"/LOG={log}")
+        except subprocess.CalledProcessError:
+            if log.exists():
+                print(log.read_text(errors="replace")[-1800:], flush=True)
+            raise
         assert current.read_bytes() == Path("dist/obs-plugins/64bit/plate.dll").read_bytes()
         assert not manual.exists() and not old.exists()
         print("Installed", current, flush=True)

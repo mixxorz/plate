@@ -82,7 +82,7 @@ jobs:
           fi
       - name: Build Windows installer
         if: runner.os == 'Windows'
-        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$env:PLATE_VERSION" packaging/windows.iss'
+        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DPlateVersion=$env:PLATE_VERSION" packaging/windows.iss'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: plate-${{ matrix.preset }}

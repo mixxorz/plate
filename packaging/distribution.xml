@@ -10,4 +10,7 @@
         <pkg-ref id="com.github.mixxorz.plate.pkg"/>
     </choice>
     <pkg-ref id="com.github.mixxorz.plate.pkg">plate.pkg</pkg-ref>
+    <pkg-ref id="com.github.mixxorz.plate.pkg">
+        <must-close><app id="com.obsproject.obs-studio"/></must-close>
+    </pkg-ref>
 </installer-gui-script>

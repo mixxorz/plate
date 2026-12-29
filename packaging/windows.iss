@@ -3,8 +3,8 @@
 [Setup]
 AppId=com.github.mixxorz.plate
 AppName=Plate for OBS Studio
-AppVersion={#Version}
-VersionInfoVersion={#Version}.0
+AppVersion={#PlateVersion}
+VersionInfoVersion={#PlateVersion}.0
 AppPublisher=mixxorz
 AppSupportURL=https://github.com/mixxorz/plate
 AppMutex=OBSStudioCore
@@ -20,9 +20,10 @@ UninstallFilesDir={autopf}\Plate for OBS Studio
 OutputDir=..
 OutputBaseFilename=plate-windows-x64-setup
 WizardStyle=modern
-SetupLogging=yes
 
 [Messages]
+WizardSelectDir=Select OBS Studio
+ReadyMemoDir=OBS Studio folder
 SelectDirLabel3=Select your installed OBS Studio folder.
 SelectDirDesc=Which OBS Studio installation do you use?
 SelectDirBrowseLabel=Plate uses the shared plugin folder in ProgramData for all users. Close OBS before continuing. For portable OBS, cancel and use the Plate ZIP.
@@ -61,12 +62,14 @@ begin
   try
     FileStream := TFileStream.Create(Path, fmOpenRead or fmShareDenyNone);
     try
+      SetLength(Bytes, 6);
       FileStream.Position := $3C;
       FileStream.ReadBuffer(Bytes, 4);
       FileStream.Position := Ord(Bytes[1]) + Ord(Bytes[2])*256 +
                              Ord(Bytes[3])*65536 + Ord(Bytes[4])*16777216;
       FileStream.ReadBuffer(Bytes, 6);
-      Result := (Copy(Bytes, 1, 2) = 'PE') and (Ord(Bytes[5]) = $64) and (Ord(Bytes[6]) = $86);
+      Result := (Ord(Bytes[1]) = $50) and (Ord(Bytes[2]) = $45) and
+                (Ord(Bytes[5]) = $64) and (Ord(Bytes[6]) = $86);
     finally
       FileStream.Free;
     end;
