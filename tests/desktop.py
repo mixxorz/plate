@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from run import prepare, check
+from run import prepare, check, run_obs, write_profile
 
 if (
     os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"
@@ -73,8 +73,7 @@ for tag, files in json.loads(Path("tests/downloads.json").read_text()).items():
                     "--strict",
                     package / "plate.plugin",
                 )
-                for path in (package / "plate.plugin", build / "plate-test.plugin"):
-                    run("ditto", path, root / "plugins" / path.name)
+                run("ditto", build / "plate-test.plugin", root / "plugins/plate-test.plugin")
                 cwd = base / "OBS.app/Contents/MacOS"
                 cmd = [
                     "/usr/bin/arch",
@@ -97,6 +96,12 @@ for tag, files in json.loads(Path("tests/downloads.json").read_text()).items():
             env["PATH"] = (
                 "/usr/bin:/bin" if mac else os.environ["SystemRoot"] + r"\System32"
             )
+            if mac:
+                # Sample the unmodified OBS display before installing Plate.
+                run_obs(root, cmd, cwd, dict(env, PLATE_REHEARSAL=str(base), PLATE_BASELINE="1"),
+                        base, "baseline")
+                write_profile(root)
+                run("ditto", package / "plate.plugin", root / "plugins/plate.plugin")
             # Generate the same right-channel reference level as the Linux MOV.
             run(get_ffmpeg_exe(), "-loglevel", "error", "-f", "lavfi", "-i",
                 "color=0xc34832:size=320x180:rate=25", "-f", "lavfi", "-i",

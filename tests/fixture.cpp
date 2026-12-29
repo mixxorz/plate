@@ -1613,6 +1613,40 @@ QString surround() {
     return (theme.isValid() ? theme.name() : "unknown") + "/" +
            (image.isNull() ? "unavailable" : image.pixelColor(1, 1).name());
 }
+// Compare the theme and painted pixels with no Plate module installed.
+// Native selection can change the toolbar and resize the Preview display.
+void stockPreview(int pass = 0, QStringList samples = {}) {
+    if (!pass) {
+        window = static_cast<QWidget *>(obs_frontend_get_main_window());
+        require(!window->findChild<QAction *>("plateMode"), "stock OBS control");
+        obs_frontend_set_preview_program_mode(true);
+    } else {
+        samples << surround();
+        OBSSourceAutoRelease preview = obs_frontend_get_current_preview_scene();
+        auto *scene = obs_scene_from_source(preview);
+        require(scene, "stock Preview");
+        if (pass == 1) {
+            OBSSourceAutoRelease src = obs_source_create("color_source_v3", "Overlay", nullptr, nullptr);
+            auto *item = src ? obs_scene_add(scene, src) : nullptr;
+            require(item, "stock color source");
+            obs_sceneitem_select(item, true);
+        } else {
+            auto *item = obs_scene_find_source(scene, "Overlay");
+            require(item, "stock overlay");
+            if (pass == 2)
+                obs_sceneitem_select(item, false);
+            else if (pass == 3)
+                obs_sceneitem_set_visible(item, false);
+            else {
+                blog(LOG_INFO, "[rehearsal] PASS stock margin (empty, selected, deselected, hidden) %s",
+                     qPrintable(samples.join(" -> ")));
+                QTimer::singleShot(0, [] { window->close(); });
+                return;
+            }
+        }
+    }
+    QTimer::singleShot(900, [=] { stockPreview(pass + 1, samples); });
+}
 void movePair(bool swap, QString margin) {
     QTimer::singleShot(1500, [=] {
         const auto pair = sample("pair");
@@ -1860,6 +1894,8 @@ void swapTest() {
 }
 void start() {
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    if (qEnvironmentVariableIsSet("PLATE_BASELINE"))
+        return stockPreview();
     video_scale_info vi{VIDEO_FORMAT_RGBA, 320, 180, VIDEO_RANGE_FULL, VIDEO_CS_709};
     obs_add_raw_video_callback(&vi, video, nullptr);
     if (qEnvironmentVariableIsSet("PLATE_SWAP"))
