@@ -14,7 +14,7 @@ def prepare(root):
     write_profile(root)
 
 
-def write_profile(root):
+def write_profile(root, swap=False):
     def put(file, value):
         dest = root / file
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -29,7 +29,7 @@ def write_profile(root):
     config += (
         "[BasicWindow]\n"
         + {
-            "references": "SceneDuplicationMode=true\n",
+            "references": f"SceneDuplicationMode=true\nSwapScenesMode={str(swap).lower()}\n",
             "copy": "SceneDuplicationMode=true\nEditPropertiesMode=true\n",
             "direct": "SceneDuplicationMode=false\nSwapScenesMode=false\n",
         }[os.environ.get("PLATE_SCENES", "references")]
@@ -172,6 +172,10 @@ def check(root, cmd, cwd, env, data):
         for scene in [s for s in saved["sources"] if s["name"] in ("Plate A", "Plate B")]:
             refs = [i for i in scene["settings"]["items"] if i["name"] == name]
             assert len(refs) == 2 and all(i["source_uuid"] == source["uuid"] for i in refs)
+
+    for flag in ("off", "on"):
+        write_profile(root, swap=flag == "on")
+        run_obs(root, cmd, cwd, dict(env, PLATE_SWAP=flag), data, f"swap-{flag}")
 
 
 if __name__ == "__main__":

@@ -192,6 +192,10 @@ Surface::Surface() {
 // Do not take ownership of OBS's scene list or source model. They must
 // remain connected to the canvas and retain their original QObject parents.
 bool Surface::eventFilter(QObject *object, QEvent *event) {
+    if (mix && mix->route.busy && qobject_cast<QAbstractButton *>(object) &&
+        (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick ||
+         event->type() == QEvent::KeyPress || event->type() == QEvent::ContextMenu))
+        return true;
     if (object == layers.root && (event->type() == QEvent::Show || event->type() == QEvent::Hide))
         refresh = true;
     if (mix && (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove ||
@@ -352,10 +356,23 @@ QByteArray Surface::save() {
     refresh |= mix->sync();
     return mix->state.save();
 }
+void Surface::transitionStopped() {
+    if (!mix)
+        return;
+    mix->transitionStopped();
+    // The video-stop event sometimes precedes the final audio mix.
+    // Wait for both buses to settle before changing either tally.
+    timer.start(16);
+    refresh = true;
+}
 void Surface::poll() {
     if (!layers.root || !layouts.root || !mix)
         return;
     bool changed = mix->sync() || refresh;
+    if (mix->route.busy)
+        return;
+    if (timer.interval() != 125)
+        timer.start(125);
     refresh = false;
     if (!layers.root->isVisible() && !layouts.root->isVisible()) {
         if (changed)
@@ -420,7 +437,7 @@ void Surface::updatePicture(const Thumbnail &tile) {
     tile.picture->setPixmap(pix);
 }
 void Surface::stage(const std::function<void(Stack &)> &edit) {
-    if (!mix || !unavailable.isEmpty())
+    if (!mix || !unavailable.isEmpty() || mix->route.busy)
         return;
     message = mix->stage(edit) ? mix->error : "Preview unavailable. Check Studio Mode and the transition.";
     draw();
@@ -453,7 +470,7 @@ void Surface::reorder(int bank, const QString &layer, int from, int to) {
     obs_frontend_save();
 }
 void Surface::draw() {
-    if (!layers.root || !layouts.root || !mix)
+    if (!layers.root || !layouts.root || !mix || (configured && mix->route.busy))
         return;
     configured = mix->ready();
     narrow = layers.root->width() < 360;
@@ -493,8 +510,6 @@ void Surface::draw() {
         info = mix->warning;
     else if (!r.studio)
         info = "Use Studio Mode to stage changes before taking them live.";
-    else if (r.busy)
-        info = "Waiting for a stable Program.";
     else if (!r.duplicate)
         info = "In Studio Mode options, enable Duplicate Scene before staging.";
     else if (r.copies)
@@ -805,6 +820,11 @@ void Surface::draw() {
         list->addWidget(back);
     }
     layouts.scroll->setWidget(list->parentWidget());
+    // Keep the normal paint, focus and geometry during a Take. Suppress
+    // activation here; Mixer also validates the actual output on every edit.
+    for (auto *panel : {layers.root.data(), layouts.root.data()})
+        for (auto *b : panel->findChildren<QAbstractButton *>())
+            b->installEventFilter(this);
 }
 void Surface::sourceMenu(QString id, QPoint point) {
     auto *m = new QMenu(layers.root);

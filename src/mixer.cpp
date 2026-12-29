@@ -509,8 +509,12 @@ bool Mixer::read(obs_source_t *s, Bus &layout, bool draft) {
                 }
                 c.pending = false;
                 auto frame = capture(i);
-                changed |= !(frame == c.frame);
-                c.frame = frame;
+                // A swap can return a previous on-air framing of this same
+                // tile. Only an actual edit should change future recalls.
+                if (cue.choice != c.id || !(frame == cue.frame)) {
+                    changed |= !(frame == c.frame);
+                    c.frame = frame;
+                }
             }
             if (obs_sceneitem_visible(i)) {
                 ++showing;
@@ -635,8 +639,14 @@ void Mixer::starting(void *data, calldata_t *params) {
     auto *t = static_cast<obs_source_t *>(calldata_ptr(params, "source"));
     OBSSourceAutoRelease dst = obs_transition_get_source(t, OBS_TRANSITION_SOURCE_B);
     int bank = m.identify(dst);
-    if (bank >= 0 && m.conflict.isEmpty())
-        m.lock(bank);
+    OBSSourceAutoRelease current = obs_get_output_source(0);
+    if (bank >= 0 && current.Get() == t) {
+        // libobs may finish before OBS processes its queued Preview swap.
+        m.awaitingStop = true;
+        m.route.busy = true;
+        if (m.conflict.isEmpty())
+            m.lock(bank);
+    }
 }
 bool Mixer::sync() {
     Routing next;
@@ -657,6 +667,9 @@ bool Mixer::sync() {
                     identify(named) != next.program ||
                     (next.program >= 0 && scene(next.program).Get() != named.Get());
     }
+    if (!next.studio)
+        awaitingStop = false;
+    next.busy |= awaitingStop;
     // Duplicate Sources breaks shared feed identity. OBS persists this option
     // on shutdown, so also compare the actual private Program children.
     if (next.duplicate) {
@@ -707,15 +720,33 @@ bool Mixer::sync() {
             following = false;
         }
         if (state.fresh && route.duplicate && !route.copies && following && ready()) {
-            // Always carry all independent overlays forward. Wait until OBS
-            // has finished swapping Preview before reconciling the other bank.
-            state.reset();
-            write(1 - state.live, state.preview, state.order());
-            mirrorNative(1 - state.live, out);
-            auto target = scene(1 - state.live);
-            if (target && pre.Get() != target.Get())
-                obs_frontend_set_current_preview_scene(target);
-            route.preview = 1 - state.live;
+            // OBS applies its *current* swap preference before TRANSITION_STOPPED.
+            // Its saved preference can be stale until shutdown.
+            const int spare = 1 - state.live;
+            if (route.preview == spare) {
+                // take() already exchanged the two snapshots. Reconcile new
+                // and removed tiles without copying Program over the swap.
+                state.fresh = false;
+                // A newly added scene item starts visible. Keep it out of
+                // the rendered Preview until its visibility is applied.
+                obs_scene_atomic_update(
+                    obs_scene_from_source(pre),
+                    [](void *data, obs_scene_t *) {
+                        auto &m = *static_cast<Mixer *>(data);
+                        m.write(m.route.preview, m.state.preview, m.state.order(), false);
+                    },
+                    this);
+            } else {
+                // With swap off, prepare an identical editable copy offscreen
+                // before routing Preview. Never replace an ordinary OBS scene.
+                state.reset();
+                write(spare, state.preview, state.order());
+                mirrorNative(spare, out);
+                if (route.preview == route.program) {
+                    obs_frontend_set_current_preview_scene(scene(spare));
+                    route.preview = spare;
+                }
+            }
             changed = true;
         }
     }

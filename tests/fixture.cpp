@@ -50,10 +50,16 @@ bool fading = false;
 int bestDistance = 256;
 std::atomic<int> frames{0}, sound{0}, doubled{0};
 QString cameraId, deckId;
+bool sampleRamp = false;
+QList<int> ramp;
 void video(void *, video_data *v) {
     QImage image(v->data[0], 320, 180, v->linesize[0], QImage::Format_RGBA8888);
     std::lock_guard guard(frameLock);
     latest = image.copy();
+    if (sampleRamp) {
+        auto pixel = image.pixelColor(160, 90);
+        ramp << pixel.red() - pixel.blue();
+    }
     if (!reference.isNull() && reference != latest)
         ++mismatch;
     // Inspect delivered frames rather than guessing presentation time from a GUI timer.
@@ -786,7 +792,7 @@ void fade() {
     releaseDrag();
     QTimer::singleShot(650, [] {
         auto *c = widget<QPushButton>("layout3");
-        require(!c->isEnabled() && !transition()->isEnabled(), "busy gate");
+        require(c->isEnabled() && !transition()->isEnabled(), "stable panel during native Take");
         require(tile(1, "Jonas Ellis")->x() < tile(1, "Maya Chen")->x(), "drag interrupted by Fade");
         c->click();
         QMetaObject::invokeMethod(c, "clicked", Qt::DirectConnection, Q_ARG(bool, false));
@@ -1458,10 +1464,120 @@ void audioStep(int step = 0) {
         QTimer::singleShot(600, [step] { audioStep(step + 1); });
     });
 }
+// Exercise the actual Studio Mode swap preference, including the first Take
+// from a non-Plate scene. Observe the journey, not only the final routing.
+void swapTake(int pass) {
+    const bool swap = qEnvironmentVariable("PLATE_SWAP") == "on";
+    if (pass == 0 && swap) {
+        OBSSourceAutoRelease scene = obs_frontend_get_current_preview_scene();
+        require(scene && !qstrcmp(obs_source_get_name(scene), "Rehearsal"), "ordinary Preview after swap");
+        click("setup");
+    }
+    if (pass == 3) {
+        obs_remove_raw_video_callback(video, nullptr);
+        blog(LOG_INFO, "[rehearsal] PASS swap=%d Fade/Cut/Fade", swap);
+        window->close();
+        return;
+    }
+    // Reframe Red while its old position is on Program. A swap must restore
+    // that old picture, but a subsequent recall must use the edited tile.
+    auto position = [](bool edit) {
+        OBSSourceAutoRelease scene = obs_frontend_get_current_preview_scene();
+        auto *item = obs_scene_find_source(obs_scene_from_source(scene), "Red");
+        require(item, "red tile");
+        vec2 pos{};
+        pos.x = 80;
+        if (edit)
+            obs_sceneitem_set_pos(item, &pos);
+        obs_sceneitem_get_pos(item, &pos);
+        return pos.x;
+    };
+    if (!pass)
+        position(true);
+    if (pass == 1 && swap)
+        require(qAbs(position(false)) < 1, "old Program framing in swapped Preview");
+    const bool blue = pass != 1;
+    click(blue ? "layout1" : "layout0");
+    if (!blue)
+        require(qAbs(position(false) - 80) < 1, "recall retains edited framing");
+    QTimer::singleShot(400, [=] {
+        auto *timer = new QTimer(window);
+        timer->setTimerType(Qt::PreciseTimer);
+        QPointer<QPushButton> back = widget<QPushButton>("returnScene");
+        const auto rect = back->geometry();
+        auto *button = widget<QPushButton>(blue ? "layout1" : "layout0");
+        const auto initial = button->accessibleName();
+        require(initial.contains("Matches Preview") && !initial.contains("Matches Program"), "staged tally");
+        {
+            std::lock_guard guard(frameLock);
+            ramp.clear();
+            sampleRamp = true;
+        }
+        QObject::connect(timer, &QTimer::timeout, [=, swapped = false]() mutable {
+            OBSSourceAutoRelease scene = obs_frontend_get_current_preview_scene();
+            auto *item = obs_scene_find_source(obs_scene_from_source(scene), blue ? "Blue" : "Red");
+            require(item, "Preview tile during Take");
+            bool showing = obs_sceneitem_visible(item);
+            require(showing ? !swapped : swap, "Preview reversed or swapped unexpectedly");
+            swapped = !showing;
+            if (!transition()->isEnabled()) {
+                require(back && back->isVisible() && back->geometry() == rect,
+                        "controls stay put during Take");
+                require(button->accessibleName() == initial, "tally held during Take");
+            }
+        });
+        timer->start(16);
+        take(blue, 600);
+        QTimer::singleShot(1750, [=] {
+            timer->stop();
+            timer->deleteLater();
+            auto *b = widget<QPushButton>(blue ? "layout1" : "layout0");
+            require(b->accessibleName().contains("Matches Program") &&
+                        b->accessibleName().contains("Matches Preview") != swap,
+                    "tally follows OBS swap setting");
+            {
+                std::lock_guard guard(frameLock);
+                sampleRamp = false;
+                int previous = -255;
+                require(!ramp.isEmpty() && (blue ? -1 : 1) * ramp.first() < -235, "initial output color");
+                for (int value : ramp) {
+                    int current = (blue ? -1 : 1) * value;
+                    require(current >= previous - 4, "Program reversed during Take");
+                    previous = current;
+                }
+                require(previous > 235, "final output color");
+            }
+            swapTake(pass + 1);
+        });
+    });
+}
+void swapTest() {
+    showDocks();
+    obs_frontend_set_preview_program_mode(true);
+    QTimer::singleShot(900, [] {
+        click("setup");
+        enter("addLayer", "Color");
+        for (auto name : {"Red", "Blue"}) {
+            OBSDataAutoRelease settings = obs_data_create();
+            obs_data_set_int(settings, "color", !qstrcmp(name, "Blue") ? 0xffff0000 : 0xff0000ff);
+            obs_data_set_int(settings, "width", 1280);
+            obs_data_set_int(settings, "height", 720);
+            OBSSourceAutoRelease src = obs_source_create("color_source_v3", name, settings, nullptr);
+            require(src, "color input");
+            enter("source", name);
+            enter("saveLayout", name);
+        }
+        click("layout0");
+        take();
+        QTimer::singleShot(1600, [] { swapTake(0); });
+    });
+}
 void start() {
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     video_scale_info vi{VIDEO_FORMAT_RGBA, 320, 180, VIDEO_RANGE_FULL, VIDEO_CS_709};
     obs_add_raw_video_callback(&vi, video, nullptr);
+    if (qEnvironmentVariableIsSet("PLATE_SWAP"))
+        return swapTest();
 #ifdef __linux__
     if (qEnvironmentVariable("PLATE_SCENES") == "direct" || qEnvironmentVariable("PLATE_SCENES") == "copy") {
         showDocks();

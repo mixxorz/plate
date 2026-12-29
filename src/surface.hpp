@@ -68,6 +68,7 @@ class Surface : public QObject {
   public:
     Surface();
     void clear();
+    void transitionStopped();
     ~Surface() override;
     void load(const QByteArray &);
     QByteArray save();

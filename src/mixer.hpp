@@ -28,7 +28,7 @@ class Mixer {
     QMap<QString, QString> programInputs;
     QList<OBSSceneItem> temporaryLocks;
     void unlock();
-    bool following = false, resuming = false;
+    bool following = false, resuming = false, awaitingStop = false;
     OBSSource scene(int) const;
     int identify(obs_source_t *) const;
     void resolveInputs(bool create = true);
@@ -47,6 +47,7 @@ class Mixer {
     Routing route;
     ~Mixer();
     void initialize();
+    void transitionStopped() { awaitingStop = false; }
     bool sync();
     bool ready() const;
     bool editable() const;
