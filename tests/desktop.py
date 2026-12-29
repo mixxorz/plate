@@ -1,8 +1,9 @@
-"""Exercise both extracted desktop packages. Run exclusively in disposable hosted CI."""
+"""Exercise native installers and manual ZIPs. Run exclusively in disposable hosted CI."""
 
 import hashlib
 import json
 import os
+import plistlib
 from pathlib import Path
 import shutil
 import subprocess
@@ -24,6 +25,89 @@ build = Path("build/Release").resolve()
 
 def run(*args):
     subprocess.run(args, check=True, timeout=330)
+
+
+version = os.environ["PLATE_VERSION"]
+silent = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
+setup = Path("plate-windows-x64-setup.exe").resolve()
+
+
+def preserved(root):
+    return {p: p.read_bytes() for folder in ("basic", "plugin_config")
+            for p in (root / folder).rglob("*") if p.is_file()}
+
+
+def mac_install(root, package):
+    bundle = root / "plugins/plate.plugin"
+    system = Path("/Library/Application Support/obs-studio/plugins/plate.plugin")
+    assert not system.exists() and not bundle.exists() and os.getuid() != 0
+    pkg = Path("plate-macos.pkg").resolve()
+    domains = subprocess.check_output(["installer", "-pkg", pkg, "-dominfo"], text=True)
+    print(domains, flush=True)
+    assert "CurrentUserHomeDirectory" in domains and "LocalSystem" not in domains
+
+    def install():
+        run("installer", "-pkg", pkg, "-target", "CurrentUserHomeDirectory")
+        assert not system.exists() and bundle.stat().st_uid == os.getuid()
+        assert (bundle / "Contents/MacOS/plate").read_bytes() == (
+            package / "plate.plugin/Contents/MacOS/plate").read_bytes()
+        with (bundle / "Contents/Info.plist").open("rb") as f:
+            assert plistlib.load(f)["CFBundleVersion"] == version
+        run("codesign", "--verify", "--strict", bundle)
+
+    remove = lambda: shutil.rmtree(bundle)
+    install()
+    remove()
+    run("ditto", package / "plate.plugin", bundle)
+    stale = bundle / "Contents/old-review"
+    stale.touch()
+    install()
+    assert not stale.exists()
+    install()
+    return remove
+
+
+def windows_install(base, tag):
+    folder = Path(os.environ["ProgramData"]) / "obs-studio/plugins/plate"
+    current, old = folder / "plate.dll", folder / "bin/64bit/plate.dll"
+    manual = base / "obs-plugins/64bit/plate.dll"
+    if int(tag.split(".")[0]) < 33:
+        current, old = old, current
+    uninstall = Path(os.environ["ProgramW6432"]) / "Plate for OBS Studio/unins000.exe"
+    assert not any(p.exists() for p in (current, old, manual, uninstall))
+    run("powershell", "-NoProfile", "-Command",
+        "if ((Get-Item ./plate-windows-x64-setup.exe).VersionInfo.FileVersion -ne '"
+        + version + ".0') {throw 'Setup version mismatch'}")
+    marker = base / "portable_mode.txt"
+    marker.touch()
+    assert subprocess.run([setup, *silent, f"/DIR={base}"], timeout=60).returncode != 0
+    assert not current.exists() and not uninstall.exists()
+    marker.unlink()
+
+    def install():
+        run(setup, *silent, f"/DIR={base}")
+        assert current.read_bytes() == Path("dist/obs-plugins/64bit/plate.dll").read_bytes()
+        assert not manual.exists() and not old.exists()
+        print("Installed", current, flush=True)
+
+    def remove():
+        run(uninstall, *silent)
+        assert not any(p.exists() for p in (current, old, manual))
+
+    install()
+    remove()
+    run("7z", "x", "-y", "plate-windows-x64.zip", "-o" + str(base))
+    assert manual.is_file()
+    old.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(manual, old)
+    install()
+    install()
+    return remove
+
+
+def smoke(root, cmd, cwd, env, base, label):
+    run_obs(root, cmd, cwd, dict(env, PLATE_REHEARSAL=str(base), PLATE_SWAP="off"),
+            base, label)
 
 
 for tag, files in json.loads(Path("tests/downloads.json").read_text()).items():
@@ -81,13 +165,12 @@ for tag, files in json.loads(Path("tests/downloads.json").read_text()).items():
                     cwd / "OBS",
                 ]
             else:
-                root = base / "config/obs-studio"
+                root = Path(os.environ["APPDATA"]) / "obs-studio"
                 prepare(root)
                 run("7z", "x", "-y", archive, "-o" + str(base))
-                run("7z", "x", "-y", "plate-windows-x64.zip", "-o" + str(base))
                 shutil.copy2(build / "plate-test.dll", base / "obs-plugins/64bit")
                 cwd = base / "bin/64bit"
-                cmd = [cwd / "obs64.exe", "--portable"]
+                cmd = [cwd / "obs64.exe"]
             env = {
                 k: v
                 for k, v in os.environ.items()
@@ -101,13 +184,30 @@ for tag, files in json.loads(Path("tests/downloads.json").read_text()).items():
                 run_obs(root, cmd, cwd, dict(env, PLATE_REHEARSAL=str(base), PLATE_BASELINE="1"),
                         base, "baseline")
                 write_profile(root)
-                run("ditto", package / "plate.plugin", root / "plugins/plate.plugin")
+            settings = root / "plugin_config/plate/graphics/keep.png"
+            settings.parent.mkdir(parents=True, exist_ok=True)
+            settings.write_bytes(b"keep")
+            before = preserved(root)
+            remove = mac_install(root, package) if mac else windows_install(base, tag)
+            assert preserved(root) == before
+            print("PASS clean install, ZIP upgrade, reinstall", name, flush=True)
             # Generate the same right-channel reference level as the Linux MOV.
             run(get_ffmpeg_exe(), "-loglevel", "error", "-f", "lavfi", "-i",
                 "color=0xc34832:size=320x180:rate=25", "-f", "lavfi", "-i",
                 "aevalsrc=0|0.0625*sin(2*PI*500*t):s=48000", "-t", "5",
                 "-c:v", "mpeg4", "-c:a", "pcm_s16le", base / "Recording.mov")
-            check(root, cmd, cwd, env, base)
-            if mac:
-                # prepare() exclusively created the directory on this disposable runner.
-                shutil.move(root, base / "profile")
+            if tag.startswith("32."):
+                smoke(root, cmd, cwd, env, base, "installed")
+            else:
+                check(root, cmd, cwd, env, base)
+            before = preserved(root)
+            remove()
+            assert preserved(root) == before and settings.read_bytes() == b"keep"
+            print("PASS removal and data preservation", name, flush=True)
+            # prepare() exclusively created the directory on this disposable runner.
+            shutil.move(root, base / "profile")
+            if not mac:
+                run("7z", "x", "-y", "plate-windows-x64.zip", "-o" + str(base))
+                root = base / "config/obs-studio"
+                prepare(root)
+                smoke(root, [*cmd, "--portable"], cwd, env, base, "portable")

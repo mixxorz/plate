@@ -65,13 +65,17 @@ Use OBS Image or Text for graphics. Create a new source to prepare a replacement
 
 ## Install a review build
 
-Download the appropriate artifact from a successful pull request workflow and unpack the inner zip. Close OBS before installation. The desktop packages use OBS's Qt runtime. No Qt libraries or test modules are installed.
+Close OBS and back up your collection. Download the installer artifact for your platform from a successful PR run and extract it. Reopen OBS after installation and check **Tools → Plate Mode**. The installers are unsigned review builds. The Universal Mac plugin has an ad hoc signature only. There is no notarization or verified publisher. If system policy blocks a build, wait for a signed release.
 
-| Platform | Files |
-| --- | --- |
-| macOS, Apple Silicon or Intel | Put `plate.plugin` in `~/Library/Application Support/obs-studio/plugins/`. The universal build is ad hoc signed and not notarized. |
-| Windows x64 | Merge the package's `obs-plugins` directory into the OBS installation. The plugin is `obs-plugins/64bit/plate.dll`. |
-| Native Linux x64 | Copy the installed `plate` folder to `~/.config/obs-studio/plugins/`. Flatpak is untested. |
+**macOS** (Apple Silicon and Intel). Open `plate-macos.pkg` for the current user. It replaces the manual ZIP bundle in `~/Library/Application Support/obs-studio/plugins/plate.plugin`. To remove Plate, quit OBS and move only that bundle to the Trash. The manual ZIP contains the same bundle. No system-wide installation is needed.
+
+**Windows x64** (installed OBS). Run `plate-windows-x64-setup.exe` as administrator and select the OBS folder containing `bin\\64bit\\obs64.exe`. Setup replaces the old manual `obs-plugins\\64bit\\plate.dll` in that folder. It installs one shared copy for all users under `%ProgramData%\\obs-studio\\plugins\\plate`. OBS 33 uses `plate.dll` directly. OBS 31.1 and 32 use `bin\\64bit\\plate.dll`. Run setup again when switching between these versions. To uninstall, remove **Plate for OBS Studio** from Windows Installed apps.
+
+**Portable Windows** (including `--portable`). Use the manual Windows ZIP instead. Copy `obs-plugins/64bit/plate.dll` into the same relative location in that OBS folder. Delete only that file to uninstall. For multiple installations, check other OBS folders for old manual copies. Setup only migrates the selected installation and the shared plugin folder.
+
+**Native Linux x64**. Copy the installed `plate` folder to `~/.config/obs-studio/plugins/`. Flatpak is untested.
+
+Keep scenes, profiles and `plugin_config/plate` when removing the plugin. The manual packages include the matching source archive, license and notices. No package includes Qt or the test module. See the [OBS plugins guide](https://obsproject.com/kb/plugins-guide) and the [OBS 33 Windows loader](https://github.com/obsproject/obs-studio/blob/33.0.3/frontend/plugin-manager/PluginModuleLoader_Windows.cpp) for the path change.
 
 ## Development
 
@@ -87,7 +91,7 @@ xvfb-run -a -s '-screen 0 1920x1080x24' python3 tests/run.py
 
 The Linux rehearsal creates a temporary OBS home and prints its path. An optional PNG argument supplies a dark camera still in place of a flat test color. The separate test module drives Tools → Plate Mode, Docks menu actions, Qt controls and native transitions, samples raw OBS output and a dedicated synthetic audio input, checks the staged canvas tiles against delivered frames, saves screenshots, closes OBS and launches it again. Linux also tests a title and still in fresh configurations with and without the graphics directory. Linux uses real pointer events and an audio-bearing test clip, and checks refusal with scene duplication disabled or source duplication enabled. Never install `plate-test` in a regular profile.
 
-[CI](.github/workflows/build.yml) prepares the desktop SDK using the OBS plugin template. It builds against Qt 6.8.3, packages the production module and runs the rehearsal against official OBS 31.1.0 and 33.0.3 archives in disposable hosted runners. Check the workflow results for each revision.
+[CI](.github/workflows/build.yml) prepares the desktop SDK using the OBS plugin template. It builds against Qt 6.8.3, packages the production module and runs the rehearsal against official OBS 31.1.0 and 33.0.3 archives in disposable hosted runners. An additional OBS 32.0.4 smoke test covers the legacy loader. Check the workflow results for each revision.
 
 ## License
 

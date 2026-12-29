@@ -21,6 +21,8 @@ function(obs_module name)
   if(APPLE)
     set_target_properties(${name} PROPERTIES BUNDLE TRUE BUNDLE_EXTENSION plugin
       XCODE_ATTRIBUTE_GENERATE_INFOPLIST_FILE YES
+      XCODE_ATTRIBUTE_CURRENT_PROJECT_VERSION "${PROJECT_VERSION}"
+      XCODE_ATTRIBUTE_MARKETING_VERSION "${PROJECT_VERSION}"
       XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "com.github.mixxorz.${name}"
       INSTALL_RPATH "@executable_path/../Frameworks")
   endif()
