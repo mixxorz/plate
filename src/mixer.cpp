@@ -640,12 +640,29 @@ void Mixer::starting(void *data, calldata_t *params) {
     OBSSourceAutoRelease dst = obs_transition_get_source(t, OBS_TRANSITION_SOURCE_B);
     int bank = m.identify(dst);
     OBSSourceAutoRelease current = obs_get_output_source(0);
-    if (bank >= 0 && current.Get() == t) {
+    if (current.Get() != t)
+        return;
+    m.manualFrom = nullptr;
+    m.manualTo = nullptr;
+    if (bank >= 0) {
         // libobs may finish before OBS processes its queued Preview swap.
         m.awaitingStop = true;
         m.route.busy = true;
         if (m.conflict.isEmpty())
             m.lock(bank);
+    }
+}
+void Mixer::tbarMoved() {
+    if (!awaitingStop || manualFrom)
+        return;
+    OBSSourceAutoRelease tr = obs_get_output_source(0);
+    if (!tr || obs_source_get_type(tr) != OBS_SOURCE_TYPE_TRANSITION)
+        return;
+    OBSSourceAutoRelease from = obs_transition_get_source(tr, OBS_TRANSITION_SOURCE_A);
+    OBSSourceAutoRelease to = obs_transition_get_source(tr, OBS_TRANSITION_SOURCE_B);
+    if (from && to) {
+        manualFrom = OBSGetWeakRef(from);
+        manualTo = OBSGetWeakRef(to);
     }
 }
 bool Mixer::sync() {
@@ -663,12 +680,28 @@ bool Mixer::sync() {
         out = obs_transition_get_source(tr, OBS_TRANSITION_SOURCE_A);
         next.program = identify(out);
         next.duplicate = next.studio && out && named && out.Get() != named.Get();
-        next.busy = !out || !named || !active || dst || active.Get() != out.Get() ||
-                    identify(named) != next.program ||
-                    (next.program >= 0 && scene(next.program).Get() != named.Get());
+        const bool restored = out && named && identify(named) == next.program &&
+                              (next.program < 0 || scene(next.program).Get() == named.Get());
+        bool idle = !dst && active && active.Get() == out.Get();
+        // Cancelling a T-bar does not send FRONTEND_EVENT_TRANSITION_STOPPED.
+        // OBS restores the public Program on release, not while dragging at
+        // zero. OBS 31 also keeps the private B snapshot attached at zero.
+        if (manualFrom && restored && next.duplicate && obs_weak_source_references_source(manualFrom, out) &&
+            obs_frontend_get_tbar_position() == 0) {
+            if (dst && obs_weak_source_references_source(manualTo, dst) &&
+                dst.Get() != scene(identify(dst)).Get() &&
+                (active.Get() == out.Get() ||
+                 (active.Get() == dst.Get() && obs_transition_get_time(tr) == 0)))
+                idle = true;
+            if (idle && awaitingStop && next.program != next.preview) {
+                awaitingStop = false;
+                route.busy = false;
+            }
+        }
+        next.busy = !restored || !idle;
     }
     if (!next.studio)
-        awaitingStop = false;
+        transitionStopped();
     next.busy |= awaitingStop;
     // Duplicate Sources breaks shared feed identity. OBS persists this option
     // on shutdown, so also compare the actual private Program children.

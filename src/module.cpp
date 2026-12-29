@@ -16,6 +16,8 @@ void save(obs_data_t *data, bool saving, void *) {
         docks->load(obs_data_get_string(data, "plate"));
 }
 void event(enum obs_frontend_event e, void *) {
+    if (e == OBS_FRONTEND_EVENT_TBAR_VALUE_CHANGED && docks)
+        docks->tbarMoved();
     if (e == OBS_FRONTEND_EVENT_TRANSITION_STOPPED && docks)
         docks->transitionStopped();
     if (e == OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP && docks)

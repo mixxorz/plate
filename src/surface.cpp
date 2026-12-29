@@ -455,6 +455,10 @@ QByteArray Surface::save() {
     refresh |= mix->sync();
     return mix->state.save();
 }
+void Surface::tbarMoved() {
+    if (mix)
+        mix->tbarMoved();
+}
 void Surface::transitionStopped() {
     if (!mix)
         return;

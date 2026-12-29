@@ -25,6 +25,7 @@ class Mixer {
     QMap<QString, OBSSource> inputs, visuals;
     OBSSceneAutoRelease importedFrames;
     QList<OBSWeakSource> transitions;
+    OBSWeakSource manualFrom, manualTo;
     QMap<QString, QString> programInputs;
     QList<OBSSceneItem> temporaryLocks;
     void unlock();
@@ -47,7 +48,12 @@ class Mixer {
     Routing route;
     ~Mixer();
     void initialize();
-    void transitionStopped() { awaitingStop = false; }
+    void tbarMoved();
+    void transitionStopped() {
+        awaitingStop = false;
+        manualFrom = nullptr;
+        manualTo = nullptr;
+    }
     bool sync();
     bool ready() const;
     bool editable() const;

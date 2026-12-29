@@ -1498,11 +1498,6 @@ void audioStep(int step = 0) {
 // from a non-Plate scene. Observe the journey, not only the final routing.
 void swapTake(int pass) {
     const bool swap = qEnvironmentVariable("PLATE_SWAP") == "on";
-    if (pass == 0 && swap) {
-        OBSSourceAutoRelease scene = obs_frontend_get_current_preview_scene();
-        require(scene && !qstrcmp(obs_source_get_name(scene), "Rehearsal"), "ordinary Preview after swap");
-        click("setup");
-    }
     if (pass == 3) {
         obs_remove_raw_video_callback(video, nullptr);
         blog(LOG_INFO, "[rehearsal] PASS swap=%d Fade/Cut/Fade", swap);
@@ -1593,6 +1588,56 @@ void swapTake(int pass) {
         });
     });
 }
+void cancelTbar() {
+    if (qEnvironmentVariable("PLATE_SWAP") == "on") {
+        OBSSourceAutoRelease scene = obs_frontend_get_current_preview_scene();
+        require(scene && !qstrcmp(obs_source_get_name(scene), "Rehearsal"), "ordinary Preview after swap");
+        click("setup");
+    }
+    click("layout1");
+    QSlider *bar = nullptr;
+    for (auto *s : window->findChildren<QSlider *>())
+        if (s->isVisible() && s->orientation() == Qt::Horizontal && s->maximum() == 1023)
+            bar = s;
+    require(bar && !bar->value(), "native T-bar at rest");
+    QPointer<QPushButton> blue = widget<QPushButton>("layout1");
+    QPointer<QToolButton> clear = widget<QToolButton>("clearLayer0");
+    const auto pos = blue->geometry(), shot = clear->geometry();
+    auto check = [=](bool locked) {
+        require(blue && clear && blue->isVisible() && clear->isVisible() && blue->geometry() == pos &&
+                    clear->geometry() == shot && blue->accessibleName().contains("Matches Preview"),
+                "T-bar retains controls and staged tally");
+        OBSSourceAutoRelease scene = obs_frontend_get_current_preview_scene();
+        auto *item = obs_scene_find_source(obs_scene_from_source(scene), "Blue");
+        require(item && obs_sceneitem_visible(item) && obs_sceneitem_locked(item) == locked,
+                locked ? "destination locked until T-bar release" : "cancel releases staged item");
+    };
+    // Drive OBS's own slider, including a pause at zero before release.
+    bar->setSliderDown(true);
+    bar->setValue(bar->maximum() / 2);
+    QTimer::singleShot(1050, [=] {
+        check(true);
+        auto mid = sample("manual").pixelColor(160, 90);
+        require(mid.red() > 40 && mid.blue() > 40, "partially mixed output");
+        bar->setValue(0);
+        QTimer::singleShot(500, [=] {
+            check(true);
+            bar->setSliderDown(false);
+            QTimer::singleShot(1250, [=] {
+                check(false);
+                require(transition()->isEnabled() && sample("cancel").pixelColor(160, 90).red() > 235,
+                        "cancellation returns to red Program");
+                click("clearLayer0");
+                require(widget<QToolButton>("clearLayer0")->accessibleName().contains("Used in Preview"),
+                        "Clear immediately after cancel");
+                click("layout0");
+                require(tile(0, "Red")->accessibleName().contains("Used in Preview"), "recall after cancel");
+                blog(LOG_INFO, "[rehearsal] T-bar cancelled, Clear and recall restored");
+                swapTake(0);
+            });
+        });
+    });
+}
 void swapTest() {
     showDocks();
     obs_frontend_set_preview_program_mode(true);
@@ -1619,8 +1664,8 @@ void swapTest() {
                     !tile(0, "Blue")->accessibleName().contains("Used in Preview"),
                 "clear preset recalled");
         click("layout0");
-        take();
-        QTimer::singleShot(1600, [] { swapTake(0); });
+        take(true, 350);
+        QTimer::singleShot(1800, cancelTbar);
     });
 }
 void start() {
