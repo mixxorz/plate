@@ -1366,14 +1366,20 @@ void handoff() {
     require(jonas && maya && obs_sceneitem_visible(maya), "native title items");
     obs_sceneitem_set_visible(jonas, true);
     plateMode(true);
-    auto warning = widget<QLabel>("plateStatus")->text();
-    require(!widget<QPushButton>("layout0")->isEnabled() && warning.contains("Maya Chen") &&
-                warning.contains("Jonas Ellis") && !warning.contains("Legacy layer") &&
-                obs_sceneitem_visible(jonas) && obs_sceneitem_visible(maya),
-            "overlapping choices require reconciliation");
-    screenshot("Plate-Conflict");
+    auto both = [&] {
+        require(widget<QPushButton>("layout0")->isEnabled() &&
+                    tile(1, "Jonas Ellis")->accessibleName().contains("Used in Preview") &&
+                    tile(1, "Maya Chen")->accessibleName().contains("Used in Preview") &&
+                    obs_sceneitem_visible(jonas) && obs_sceneitem_visible(maya),
+                "native overlap retained");
+    };
+    both();
+    click("layout3");
+    both(); // Held titles are unaffected by other edits.
+    click("layout0");
+    tile(1, "Jonas Ellis")->click();
+    require(!obs_sceneitem_visible(maya) && obs_sceneitem_visible(jonas), "resolve only the chosen lane");
     plateMode(false);
-    obs_sceneitem_set_visible(maya, false);
     OBSSourceAutoRelease preview = obs_frontend_get_current_preview_scene();
     auto *scene = obs_scene_from_source(preview);
     auto add = [&](const char *name, QString file) {
@@ -1598,16 +1604,87 @@ void audioStep(int step = 0) {
         QTimer::singleShot(600, [step] { audioStep(step + 1); });
     });
 }
+// The native display surround is separate from both OBS video buses.
+// Record the painted margin when the desktop permits window capture.
+QString surround() {
+    auto *view = widget<QWidget>("preview");
+    auto theme = view->property("displayBackgroundColor").value<QColor>();
+    auto image = view->screen()->grabWindow(view->winId(), 3, 3, 4, 4).toImage();
+    return (theme.isValid() ? theme.name() : "unknown") + "/" +
+           (image.isNull() ? "unavailable" : image.pixelColor(1, 1).name());
+}
+void movePair(bool swap, QString margin) {
+    QTimer::singleShot(1500, [=] {
+        const auto pair = sample("pair");
+        require(pair.pixelColor(20, 90).blue() > 235 && pair.pixelColor(280, 90).red() > 235, "live pair");
+        click("layout3");
+        const auto id = "shot1_" + tile(0, "Red")->objectName().mid(6);
+        beginDrag(tile(0, "Red"), tile(1, "Blue"), QPoint(10, 0));
+        releaseDrag();
+        auto *blue = tile(1, "Blue");
+        auto *red = widget<QToolButton>(id);
+        require(red->accessibleName().contains("Used in Program") &&
+                    blue->accessibleName() == "Blue, Used in Program" &&
+                    !widget<QPushButton>("layout3")->accessibleName().contains("Matches"),
+                "both live tallies, arriving preview wins");
+        require(sample("pair-after-move") == pair, "move leaves Program alone");
+        take(true, 350);
+        QTimer::singleShot(1600, [=] {
+            auto single = sample("single");
+            require(single.pixelColor(20, 90).blue() < 10 && single.pixelColor(280, 90).red() > 235,
+                    "moved tile taken alone");
+            require(widget<QToolButton>(id)->accessibleName().contains("Used in Preview") &&
+                        tile(1, "Blue")->accessibleName().contains("Used in Preview") == swap &&
+                        widget<QPushButton>("saveLayout")->isEnabled() != swap,
+                    "returned snapshot");
+            take();
+            QTimer::singleShot(1500, [=] {
+                require(sample("pair-back") == (swap ? pair : single), "exact take-back");
+                click("layout3");
+                require(tile(1, "Blue")->accessibleName().contains("Used in Preview") &&
+                            !widget<QToolButton>(id)->accessibleName().contains("Used in Preview") &&
+                            widget<QPushButton>("saveLayout")->isEnabled(),
+                        "destination kept in layout");
+                obs_remove_raw_video_callback(video, nullptr);
+                blog(LOG_INFO,
+                     "[rehearsal] PASS swap=%d Fade/Cut/Fade, live move and take-back. Clear margin "
+                     "(theme/pixel) %s",
+                     swap, qPrintable(margin));
+                window->close();
+            });
+        });
+    });
+}
+// Move an on-air overlay into its own background lane. The native swap
+// must return the entire old picture, including the overlapping choices.
+void moveLive(bool swap) {
+    click("layout0");
+    frame(0, "right");
+    enter("source", "Blue", 1);
+    enter("saveLayout", "Pair");
+    widget<QSlider>("thumbnailSize")->setValue(4);
+    QTimer::singleShot(600, [=] {
+        auto before = surround();
+        click("clearLayer0");
+        click("clearLayer0");
+        QTimer::singleShot(650, [=] {
+            auto after = surround();
+            require(before.section('/', 0, 0) == after.section('/', 0, 0), "Clear preserves Preview theme");
+            require(tile(1, "Blue")->accessibleName().contains("Used in Preview") &&
+                        !tile(0, "Red")->accessibleName().contains("Used in Preview"),
+                    "Clear hides only the overlay");
+            click("layout3");
+            take();
+            movePair(swap, before + " -> " + after);
+        });
+    });
+}
 // Exercise the actual Studio Mode swap preference, including the first Take
 // from a non-Plate scene. Observe the journey, not only the final routing.
 void swapTake(int pass) {
     const bool swap = qEnvironmentVariable("PLATE_SWAP") == "on";
-    if (pass == 3) {
-        obs_remove_raw_video_callback(video, nullptr);
-        blog(LOG_INFO, "[rehearsal] PASS swap=%d Fade/Cut/Fade", swap);
-        window->close();
-        return;
-    }
+    if (pass == 3)
+        return moveLive(swap);
     // Reframe Red while its old position is on Program. A swap must restore
     // that old picture, but a subsequent recall must use the edited tile.
     auto position = [](bool edit) {
@@ -1755,6 +1832,7 @@ void swapTest() {
     obs_frontend_set_preview_program_mode(true);
     QTimer::singleShot(900, [] {
         click("setup");
+        click("addLayer"); // Background for the later live move.
         click("addLayer");
         click("clearLayer0");
         require(!widget<QPushButton>("saveLayout")->isEnabled(), "clear is not a source");

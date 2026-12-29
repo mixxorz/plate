@@ -53,6 +53,10 @@ struct Cue {
 // Preview and Program retain independent live item snapshots. Layouts only
 // select tiles. An empty ID means off, an absent layer means leave it alone.
 using Bus = QMap<QString, Cue>;
+// Normally a cue is keyed by layer. A live tile moved out of its lane
+// keeps its own native scene slot until that lane is explicitly cued.
+inline QString slot(const QString &id) { return "tile:" + id; }
+QStringList visible(const Layer &, const Bus &);
 using Layout = QMap<QString, QString>;
 struct Preset {
     QString name;
@@ -73,6 +77,8 @@ struct Stack {
     void take();
     void reset();
     void restoreOrder(const QStringList &);
+    void choose(const Layer &, Cue);
+    int overlappingLane() const;
     Layout memory() const;
     bool matches(const Layout &, const Bus &) const;
     Layout included(const Layout &) const;

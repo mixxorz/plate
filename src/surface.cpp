@@ -602,11 +602,11 @@ void Surface::stage(const std::function<void(Stack &)> &edit) {
     message = mix->stage(edit) ? mix->error : "Preview unavailable. Check Studio Mode and the transition.";
     draw();
 }
-void Surface::editLayer(QString id, const std::function<void(Layer &, Cue &)> &edit) {
+void Surface::editLayer(QString id, const std::function<void(Layer &, Stack &)> &edit) {
     stage([&](Stack &s) {
         for (auto &l : s.layers)
             if (l.id == id)
-                edit(l, s.preview[id]);
+                edit(l, s);
     });
 }
 void Surface::reorder(int bank, int from, int row, int gap) {
@@ -677,12 +677,13 @@ void Surface::draw() {
         thumbnailSize->setAccessibleDescription(
             QString("%1 × %2 pixels").arg(16 * s.thumbnailScale).arg(9 * s.thumbnailScale));
     }
-    const bool hasLayers = !s.memory().isEmpty();
+    const int overlap = s.overlappingLane();
+    const bool hasLayers = overlap >= 0 || !s.memory().isEmpty();
     const bool held = std::any_of(s.layers.begin(), s.layers.end(),
                                   [](const Layer &l) { return l.independent && !l.choices.isEmpty(); });
     thumbnailSize->setVisible(hasLayers || held);
     thumbnailLabel->setVisible(hasLayers || held);
-    layouts.add->setEnabled(enabled && hasLayers);
+    layouts.add->setEnabled(enabled && hasLayers && overlap < 0);
     QString info = message;
     layers.status->setObjectName("plateStatus");
     layers.status->setTextFormat(Qt::PlainText);
@@ -716,6 +717,9 @@ void Surface::draw() {
     if (hint.isEmpty()) {
         if (!enabled)
             hint = "Start in Plate Layers.";
+        else if (overlap >= 0)
+            hint = QString("Layer %1 shows multiple tiles. Choose one or clear it before saving a layout.")
+                       .arg(overlap + 1);
         else if (!hasLayers && !held)
             hint = "Add sources in Plate Layers, then save Preview as a layout.";
         else if (!hasLayers)
@@ -775,7 +779,6 @@ void Surface::draw() {
     for (int row = 0; row < s.layers.size(); ++row) {
         const auto &l = s.layers.at(row);
         const auto id = l.id;
-        const auto cue = draft.value(id);
         auto *line = new QHBoxLayout;
         line->setSpacing(4);
         auto *group = new QVBoxLayout;
@@ -805,24 +808,30 @@ void Surface::draw() {
             gestures->lane(grip);
         grip->installEventFilter(this);
         line->addWidget(grip);
-        const auto next = preview ? preview->value(id) : cue;
-        const auto live = program ? program->value(id) : Cue{};
-        const auto staged = next.visible ? next.choice : QString{};
-        const auto onAir = live.visible ? live.choice : QString{};
+        const auto staged = visible(l, preview ? *preview : draft);
+        const auto onAir = program ? visible(l, *program) : QStringList{};
         if (l.collapsed) {
             auto summary = [&](const QString &key) {
                 auto *choice = l.find(key);
                 auto name = choice ? choice->name : QString("Clear");
-                auto *label = new Tally<QLabel>(name, preview && key == staged, program && key == onAir);
+                auto *label = new Tally<QLabel>(
+                    name, preview && (key.isEmpty() ? staged.isEmpty() : staged.contains(key)),
+                    program && (key.isEmpty() ? onAir.isEmpty() : onAir.contains(key)));
                 label->setObjectName("summary" + QString::number(row));
                 tileCaption(label, label, name, 104);
                 label->setMinimumHeight(label->fontMetrics().height() + 8);
                 label->setFixedWidth(label->fontMetrics().horizontalAdvance(label->text()) + 20);
                 line->addWidget(label);
             };
-            summary(staged);
-            if (program && onAir != staged)
-                summary(onAir);
+            auto keys = staged;
+            if (keys.isEmpty())
+                keys << QString{};
+            if (program) {
+                keys << (onAir.isEmpty() ? QStringList{QString{}} : onAir);
+                keys.removeDuplicates();
+            }
+            for (const auto &key : keys)
+                summary(key);
             line->addStretch();
             continue;
         }
@@ -836,12 +845,12 @@ void Surface::draw() {
         connect(clear, &QToolButton::clicked, this, [this, id] {
             selection.clear();
             anchor.clear();
-            editLayer(id, [](Layer &, Cue &next) { next.visible = false; });
+            editLayer(id, [](Layer &l, Stack &s) { s.choose(l, {}); });
         });
         for (const auto &choice : l.choices) {
             const auto key = choice.source.isEmpty() ? choice.asset() : choice.source;
-            auto *btn = new Tally<QToolButton>(choice.name, preview && staged == choice.id,
-                                               program && onAir == choice.id);
+            auto *btn = new Tally<QToolButton>(choice.name, preview && staged.contains(choice.id),
+                                               program && onAir.contains(choice.id));
             btn->setObjectName(QString("shot%1_%2").arg(row).arg(choice.id));
 
             if (gestures)
@@ -853,11 +862,9 @@ void Surface::draw() {
             connect(btn, &QToolButton::clicked, this, [this, id, choiceId = choice.id] {
                 selection = {choiceId};
                 anchor = choiceId;
-                editLayer(id, [&](Layer &l, Cue &c) {
+                editLayer(id, [&](Layer &l, Stack &s) {
                     if (auto *ch = l.find(choiceId))
-                        c.frame = ch->frame;
-                    c.choice = choiceId;
-                    c.visible = true;
+                        s.choose(l, {ch->id, true, ch->frame});
                 });
                 if (mix)
                     mix->select(choiceId);
@@ -994,9 +1001,9 @@ void Surface::tileMenu(QString id, QPoint point, QString choice) {
     m->setAttribute(Qt::WA_DeleteOnClose);
     editor = m;
     m->setToolTipsVisible(true);
-    auto selected = s.preview.value(id);
+    auto selected = visible(s.layers.at(i), s.preview);
     if (auto *ch = s.layers.at(i).find(choice)) {
-        const bool staged = selected.visible && choice == selected.choice;
+        const bool staged = selected.contains(choice);
         menuAction(m, "geometry", staged ? "Edit Transform…" : "Edit Transform (select in Preview)", [=] {
             if (!mix)
                 return;
@@ -1017,12 +1024,12 @@ void Surface::tileMenu(QString id, QPoint point, QString choice) {
         m->addSeparator();
         auto *duplicate = menuAction(m, "duplicate", "Duplicate Tile…", [=, label = ch->name] {
             ask("New tile name (same source, separate framing)", label + " copy", [=](QString n) {
-                editLayer(id, [&](Layer &l, Cue &cue) {
+                editLayer(id, [&](Layer &l, Stack &s) {
                     if (auto *base = l.find(choice)) {
                         auto copy = base->duplicate(n);
                         l.choices << copy;
                         l.collapsed = false;
-                        cue = {copy.id, true, copy.frame};
+                        s.choose(l, {copy.id, true, copy.frame});
                     }
                 });
                 selectNewTile(id);
@@ -1031,7 +1038,7 @@ void Surface::tileMenu(QString id, QPoint point, QString choice) {
         duplicate->setToolTip("Same source, separate framing");
         menuAction(m, "renameTile", "Rename Tile…", [=, label = ch->name] {
             ask("Tile name", label, [=](QString n) {
-                editLayer(id, [&](Layer &l, Cue &) {
+                editLayer(id, [&](Layer &l, Stack &) {
                     for (auto &c : l.choices)
                         if (c.id == choice)
                             c.name = n;
@@ -1072,7 +1079,7 @@ void Surface::layerMenu(QString id, QPoint point) {
         obs_frontend_save();
     });
     auto *include = menuAction(m, "include", "Hold Across Layouts", [=] {
-        editLayer(id, [](Layer &l, Cue &) { l.independent = !l.independent; });
+        editLayer(id, [](Layer &l, Stack &) { l.independent = !l.independent; });
     });
     include->setCheckable(true);
     include->setChecked(s.layers.at(i).independent);
@@ -1082,7 +1089,7 @@ void Surface::layerMenu(QString id, QPoint point) {
                              : "Remove this layer and all its tiles from every layout? This can’t be undone.",
                        [=](Stack &s) { s.erase(id); });
     });
-    if (s.program.value(id).visible) {
+    if (!visible(s.layers.at(i), s.program).isEmpty()) {
         remove->setText("Remove Layer (on Program)");
         remove->setEnabled(false);
     }
@@ -1093,7 +1100,11 @@ void Surface::presetMenu(int i, QPoint point) {
     m->setAttribute(Qt::WA_DeleteOnClose);
     editor = m;
     m->addAction("Update from Preview", this, [=] {
-         stage([&](Stack &s) { s.presets[i].layout = s.memory(); });
+         stage([&](Stack &s) {
+             auto saved = s.memory();
+             if (!saved.isEmpty())
+                 s.presets[i].layout = saved;
+         });
      })->setEnabled(!mix->state.memory().isEmpty());
     m->addAction("Rename Layout…", this, [=] {
         ask("Layout name", mix->state.presets.at(i).name,
@@ -1225,7 +1236,7 @@ void Surface::addChoice(QString id, Choice c) {
         anchor.clear();
         l.choices << c;
         l.collapsed = false;
-        s.preview[id] = {c.id, true, c.frame};
+        s.choose(l, {c.id, true, c.frame});
     });
     selectNewTile(id);
 }

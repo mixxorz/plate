@@ -21,7 +21,13 @@ Drag the **grip** up or down to change the stacking order in Preview. The top la
 
 Drag from empty space across tiles to select a group. Ctrl-click (Command-click on Mac) toggles a tile. Shift-click extends the selection in reading order. The highlighted names are your edit selection. These gestures leave Preview and Program alone. Press Escape to deselect.
 
-Drag a selected tile to move the group together. A staged tile follows the move and layouts keep their choices. Plate blocks moves that would put two staged or saved choices in one layer, move a live tile into another layer, or change whether a saved choice is held. Delete or Backspace in Layers asks once to remove the selection. If any tile is live or used by a layout, the entire group stays in place.
+Drag a selected tile to move the group in reading order. Program stays unchanged and the red outlines follow the live tiles.
+
+- In Preview, the first visible tile arriving from another lane wins. Moving inactive tiles or reordering within the same lane leaves Preview alone.
+- Each layout keeps its existing destination choice. If that lane has no saved choice, the first arriving saved choice follows the move. The destination’s Hold setting applies on recall.
+- A native swap or a visibility edit in OBS can show multiple tiles in one lane. Plate keeps the exact picture until you choose a tile, clear that lane or recall a layout that sets it. Other lanes still work. A layout can only save one choice per participating lane. Resolve the overlap or hold the lane before saving or updating.
+
+Delete or Backspace in Layers asks once to remove the selection. If any tile is live or used by a layout, the entire group stays in place.
 
 Green outlines mean Preview only. Red means Program, including a shot used on both sides. A tile shows its own staged framing on the whole canvas. A camera can be full-screen on Program and cropped in Preview. Hover over a clipped tile label to see its full name. Inspect the OBS monitors before transitioning.
 
@@ -31,7 +37,7 @@ Use **Tools → Plate Mode** again to return to OBS. The switch keeps the same d
 
 Enabling Plate reads the current items. If Preview is outside Plate or on the Program bank, **Start Plate Preview** selects the other bank. Rehearse in Studio Mode with a separate Preview. Changes made directly to a live scene outside Studio Mode can go straight to air.
 
-- Native visibility and transforms in the staged bank are read back into Plate. Keep each managed layer’s choices together and at most one visible. Use Plate to add or remove managed choices. Resolve a conflict in OBS before taking. Plate cannot block an independent OBS transition.
+- Native visibility and transforms in the staged bank are read back into Plate. Use Plate to add or remove managed choices. Resolve a conflict in OBS before taking. Plate cannot block an independent OBS transition.
 - A unique native OBS input added directly to the off-air Plate scene stays independent of layouts. This includes media added with Plate Mode off. Their native audio follows OBS, so avoid a second audio route for the same media. With swap off, Plate references the same input in the next Preview with its visibility, framing and stacking position. If an older collection has an input only on Program, **Restore in Preview** adds the missing reference without replacing existing Preview items. Manage native inputs in OBS with Plate Mode off. To remove it, clear it from both banks while working off air. Plate never prunes unmatched native inputs.
 - Nested scenes, groups, submixes and repeated native references can’t be safely matched this way. They pause Plate editing. Use Plate tiles for multiple framings of the same input. For a one-off setup, use an ordinary OBS scene.
 - OBS has no public API for replacing built-in dock contents. Plate checks for the Qt docks named `scenesDock` and `sourcesDock`, then covers their original contents without replacing the widgets. If either dock is unavailable, Plate Mode stays off.

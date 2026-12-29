@@ -349,8 +349,9 @@ void Mixer::write(int index, const Bus &layout, const QStringList &order) {
         if (row < 0)
             continue;
         const auto &l = state.layers.at(row);
-        auto cue = layout.value(l.id);
         for (const auto &c : l.choices) {
+            const bool pinned = layout.contains(slot(c.id));
+            const auto cue = layout.value(pinned ? slot(c.id) : l.id);
             auto source = visuals.value(c.id);
             auto item = existing.take(c.id);
             if (!source) {
@@ -379,15 +380,19 @@ void Mixer::write(int index, const Bus &layout, const QStringList &order) {
                 obs_sceneitem_select(item, false);
             if (obs_sceneitem_visible(item) != show)
                 obs_sceneitem_set_visible(item, show);
-            managed << c.id;
-            owners[c.id] = row;
+            // Only visible layer choices determine stacking. Hidden items
+            // and returned snapshots keep their exact native OBS slots.
+            if (show && !pinned) {
+                managed << c.id;
+                owners[c.id] = row;
+                if (created)
+                    previous << c.id;
+            }
         }
     }
     importedFrames = nullptr;
     for (auto &i : existing)
         obs_sceneitem_remove(i);
-    // Preserve native slots (including independent items between choices)
-    // unless layer membership or stacking actually requires regrouping.
     previous.removeIf([&](const QString &id) { return !owners.contains(id); });
     auto below = [&](const QString &a, const QString &b) { return owners.value(a) > owners.value(b); };
     if ((previous.size() != managed.size() || !std::is_sorted(previous.cbegin(), previous.cend(), below)) &&
@@ -448,7 +453,7 @@ bool Mixer::read(obs_source_t *s, Bus &layout, bool draft) {
     bool changed = false;
     QMap<QString, QString> seen;
     QString problem;
-    QStringList orderedLayers;
+    QStringList visibleItems;
     QMap<QString, QString> owners;
     for (const auto &layer : state.layers)
         for (const auto &c : layer.choices)
@@ -463,14 +468,8 @@ bool Mixer::read(obs_source_t *s, Bus &layout, bool draft) {
                 (visuals.contains(id) && visuals.value(id).Get() != src))
                 problem = "Conflicting Plate item. Undo the native change.";
             byId[id] = i;
-            auto owner = owners.value(id);
-            // A moved off-air tile can still have a hidden item in its old
-            // Program slot until that bank becomes editable again.
-            if (draft && (orderedLayers.isEmpty() || orderedLayers.first() != owner)) {
-                if (orderedLayers.contains(owner))
-                    problem = "Keep each Plate layer’s choices together.";
-                orderedLayers.prepend(owner);
-            }
+            if (obs_sceneitem_visible(i))
+                visibleItems.prepend(id);
             continue;
         }
         auto nativeKey = itemId(i);
@@ -497,10 +496,11 @@ bool Mixer::read(obs_source_t *s, Bus &layout, bool draft) {
             nativeWarning = seen.size() == 1 ? "Independent OBS input: " + seen.first()
                                              : QString("%1 independent OBS inputs").arg(seen.size());
     }
+    layout.clear();
     for (auto &l : state.layers) {
-        Cue cue = layout.value(l.id);
-        const Choice *first = nullptr;
-        bool overlap = false;
+        int count = 0;
+        for (const auto &c : std::as_const(l.choices))
+            count += visibleItems.contains(c.id);
         for (auto &c : l.choices) {
             auto i = byId.value(c.id);
             if (!i) {
@@ -508,6 +508,8 @@ bool Mixer::read(obs_source_t *s, Bus &layout, bool draft) {
                     problem = "Missing managed choice " + c.name + ". Undo the removal.";
                 continue;
             }
+            const auto frame = capture(i);
+            auto cue = old.value(slot(c.id), old.value(l.id));
             if (draft) {
                 // OBS preloads local media without presenting it until activation.
                 // Cue the first frame only. Active playback and monitored audio
@@ -521,7 +523,6 @@ bool Mixer::read(obs_source_t *s, Bus &layout, bool draft) {
                         obs_source_show_preloaded_video(src);
                 }
                 c.pending = false;
-                auto frame = capture(i);
                 // A swap can return a previous on-air framing of this same
                 // tile. Only an actual edit should change future recalls.
                 if (cue.choice != c.id || !(frame == cue.frame)) {
@@ -530,32 +531,22 @@ bool Mixer::read(obs_source_t *s, Bus &layout, bool draft) {
                 }
             }
             if (obs_sceneitem_visible(i)) {
-                if (!first) {
-                    first = &c;
-                    cue.choice = c.id;
-                } else if (!overlap) {
-                    problem = QString("“%1” and “%2” share a layer. Leave only one visible.")
-                                  .arg(first->name, c.name);
-                    overlap = true;
-                }
+                // Native edits and swaps can return more than one item in
+                // a lane. Keep their individual transforms and native order.
+                bool pinned = count > 1 || old.contains(slot(c.id));
+                layout[pinned ? slot(c.id) : l.id] = {c.id, true, frame};
             }
         }
-        if (overlap) {
-            layout.remove(l.id);
-            continue;
-        }
-        if (auto i = byId.value(cue.choice)) {
-            cue.frame = capture(i);
-            cue.visible = obs_sceneitem_visible(i);
-            layout[l.id] = cue;
-        } else if (cue.visible)
-            layout[l.id].visible = false;
     }
     if (!problem.isEmpty())
         conflict = problem;
     if (draft) {
         if (problem.isEmpty()) {
-            // Leave empty layers in place while reflecting native reorders.
+            // Only ordinary visible choices describe the lane order.
+            QStringList orderedLayers;
+            for (const auto &id : visibleItems)
+                if (!layout.contains(slot(id)))
+                    orderedLayers << owners.value(id);
             auto order = state.order();
             int index = 0;
             for (auto &id : order)

@@ -58,7 +58,7 @@ class Surface : public QObject {
     void removeTiles(QSet<QString> ids);
     void updatePicture(const Thumbnail &);
     void stage(const std::function<void(Stack &)> &);
-    void editLayer(QString, const std::function<void(Layer &, Cue &)> &);
+    void editLayer(QString, const std::function<void(Layer &, Stack &)> &);
     void confirmRemoval(QString, std::function<void(Stack &)>);
     void ask(QString, QString, std::function<void(QString)>);
     void sourceMenu(QString, QPoint);
