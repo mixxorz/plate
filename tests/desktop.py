@@ -70,13 +70,28 @@ def mac_install(root, package):
 
 
 def windows_install(base, tag):
+    import winreg
+
     folder = Path(os.environ["ProgramData"]) / "obs-studio/plugins/plate"
     current, old = folder / "plate.dll", folder / "bin/64bit/plate.dll"
     manual = base / "obs-plugins/64bit/plate.dll"
     if int(tag.split(".")[0]) < 33:
         current, old = old, current
-    uninstall = Path(os.environ["ProgramW6432"]) / "Plate for OBS Studio/unins000.exe"
-    assert not any(p.exists() for p in (current, old, manual, uninstall))
+    # Inno can allocate a new uninsNNN.exe while the old one is exiting.
+    # Use the entry that Windows actually exposes in Installed apps.
+    key = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\com.github.mixxorz.plate_is1"
+
+    def registered():
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as entry:
+                path = Path(winreg.QueryValueEx(entry, "UninstallString")[0].strip('"'))
+                assert path.parent == Path(os.environ["ProgramW6432"]) / "Plate for OBS Studio"
+                assert winreg.QueryValueEx(entry, "DisplayVersion")[0] == version
+                return path
+        except FileNotFoundError:
+            return None
+
+    assert registered() is None and not any(p.exists() for p in (current, old, manual))
     run("powershell", "-NoProfile", "-Command",
         "$v = (Get-Item ./plate-windows-x64-setup.exe).VersionInfo; "
         "$parts = $v.FileMajorPart,$v.FileMinorPart,$v.FileBuildPart,$v.FilePrivatePart; "
@@ -85,7 +100,7 @@ def windows_install(base, tag):
     marker = base / "portable_mode.txt"
     marker.touch()
     assert subprocess.run([setup, *silent, f"/DIR={base}"], timeout=60).returncode != 0
-    assert not current.exists() and not uninstall.exists()
+    assert not current.exists() and registered() is None
     marker.unlink()
 
     def install():
@@ -101,8 +116,10 @@ def windows_install(base, tag):
         print("Installed", current, flush=True)
 
     def remove():
+        uninstall = registered()
+        print("Uninstall via", uninstall, flush=True)
         run(uninstall, *silent)
-        assert not any(p.exists() for p in (current, old, manual))
+        assert registered() is None and not any(p.exists() for p in (current, old, manual))
 
     install()
     remove()
