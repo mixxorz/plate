@@ -14,6 +14,7 @@
 #include <QPainter>
 #include <QScrollBar>
 #include <QSignalBlocker>
+#include <QTextDocument>
 #include <QToolButton>
 #include <QToolTip>
 #include <algorithm>
@@ -48,12 +49,12 @@ template <class Base> class Tally final : public Base {
             labels << (shot ? "Used in Preview" : "Matches Preview");
         if (program)
             labels << (shot ? "Used in Program" : "Matches Program");
+        this->setAccessibleName(labels.join(", "));
+        if constexpr (!shot)
+            this->setToolTip(labels.join("\n"));
         if constexpr (std::is_same_v<Base, QToolButton>)
             if (!clear)
-                labels << "Thumbnail shows staged framing";
-        auto description = labels.join(" · ");
-        this->setAccessibleName(description);
-        this->setToolTip(description);
+                this->setAccessibleDescription("Thumbnail shows staged framing.");
     }
 };
 // Reflow the same buttons as the dock resizes, including while a Take is
@@ -189,16 +190,15 @@ QPushButton *optionsButton(const QString &name) {
     button->setProperty("class", "icon-dots-vert");
     button->setFixedWidth(28);
     button->setAccessibleName(name + " options");
-    button->setToolTip(button->accessibleName());
+    button->setToolTip("Layout options");
     return button;
 }
-QLabel *caption(QBoxLayout *layout, const QString &text, int width) {
-    auto *name = new QLabel;
-    name->setTextFormat(Qt::PlainText);
-    name->setAttribute(Qt::WA_TransparentForMouseEvents);
-    name->setText(name->fontMetrics().elidedText(text, Qt::ElideRight, width));
-    layout->addWidget(name, 1);
-    return name;
+void tileCaption(QWidget *tile, QLabel *label, const QString &name, int width) {
+    label->setTextFormat(Qt::PlainText);
+    label->setText(label->fontMetrics().elidedText(name, Qt::ElideRight, width));
+    label->setAlignment(Qt::AlignCenter);
+    if (label->text() != name)
+        tile->setToolTip(Qt::mightBeRichText(name) ? Qt::convertFromPlainText(name) : name);
 }
 QVBoxLayout *content(QScrollArea *scroll) {
     auto *body = new QWidget;
@@ -239,7 +239,10 @@ QLabel *tileFace(QToolButton *btn, const QString &name, int scale) {
     picture->setAlignment(Qt::AlignCenter);
     body->addWidget(picture);
     picture->setAttribute(Qt::WA_TransparentForMouseEvents);
-    caption(body, name, picture->width())->setAlignment(Qt::AlignCenter);
+    auto *label = new QLabel;
+    label->setAttribute(Qt::WA_TransparentForMouseEvents);
+    tileCaption(btn, label, name, picture->width());
+    body->addWidget(label, 1);
     btn->setFixedSize(body->sizeHint());
     return picture;
 }
@@ -295,7 +298,6 @@ Surface::Surface() {
     thumbnailSize->setPageStep(1);
     thumbnailSize->setObjectName("thumbnailSize");
     thumbnailSize->setAccessibleName("Thumbnail size");
-    thumbnailSize->setToolTip("Resize shot thumbnails in Plate Layers");
     thumbnailLabel->setBuddy(thumbnailSize);
     layers.bar->addWidget(thumbnailLabel);
     layers.bar->addWidget(thumbnailSize, 2);
@@ -747,8 +749,8 @@ void Surface::draw() {
         grip->setEnabled(enabled);
         grip->setFocusPolicy(Qt::TabFocus);
         grip->setAccessibleName(QString("Layer %1 options").arg(row + 1));
-        QString hint = l.independent ? "Held across layouts" : "Included in layouts";
-        grip->setToolTip(hint + "\nRight-click for layer options" + (order ? " · Drag to reorder" : ""));
+        grip->setToolTip(l.independent ? "Held across layouts\nRight-click for options"
+                                       : "Right-click for layer options");
         grip->setObjectName("layerGrip" + QString::number(row));
         grip->setProperty("plateLayerId", id);
         grip->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -768,9 +770,7 @@ void Surface::draw() {
                 auto name = choice ? choice->name : QString("Clear");
                 auto *label = new Tally<QLabel>(name, preview && key == staged, program && key == onAir);
                 label->setObjectName("summary" + QString::number(row));
-                label->setTextFormat(Qt::PlainText);
-                label->setText(label->fontMetrics().elidedText(name, Qt::ElideRight, 104));
-                label->setAlignment(Qt::AlignCenter);
+                tileCaption(label, label, name, 104);
                 label->setMinimumHeight(label->fontMetrics().height() + 8);
                 label->setFixedWidth(label->fontMetrics().horizontalAdvance(label->text()) + 20);
                 line->addWidget(label);
@@ -801,22 +801,8 @@ void Surface::draw() {
                                                program && onAir == choice.id);
             btn->setObjectName(QString("shot%1_%2").arg(row).arg(choice.id));
 
-            if (auto src = mix->choices().value(choice.id)) {
-                QString source = obs_source_get_name(src);
-                if (source != choice.name)
-                    btn->setToolTip(btn->toolTip() + " · Source: " + source);
-                if (obs_source_get_output_flags(src) & (OBS_SOURCE_AUDIO | OBS_SOURCE_SUBMIX))
-                    btn->setToolTip(
-                        btn->toolTip() +
-                        (choice.nativeAudio
-                             ? " · Audio uses shared OBS mixer settings"
-                             : " · Legacy video only. Use Add Existing Source to include OBS audio."));
-            }
-            if (shots) {
-                btn->setToolTip(btn->toolTip() + " · Drag to reorder tiles");
+            if (shots)
                 shots->add(btn);
-            }
-            btn->setToolTip(btn->toolTip() + " · Right-click for tile options");
             auto *picture = tileFace(btn, choice.name, s.thumbnailScale);
             thumbnails.append({key, choice.id, picture});
             updatePicture(thumbnails.last());
@@ -990,7 +976,7 @@ void Surface::tileMenu(QString id, QPoint point, QString choice) {
                 selectNewTile(id);
             });
         });
-        duplicate->setToolTip("Reuse this OBS source with separate positioning and crop.");
+        duplicate->setToolTip("Same source, separate framing");
         menuAction(m, "renameTile", "Rename Tile…", [=, label = ch->name] {
             ask("Tile name", label, [=](QString n) {
                 editLayer(id, [&](Layer &l, Cue &) {

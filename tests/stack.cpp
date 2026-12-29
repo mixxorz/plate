@@ -87,7 +87,8 @@ int main() {
     CHECK(converted.layers.first().choices.size() == 2);
     CHECK(converted.presets[0].layout == converted.presets[1].layout);
     auto detail = converted.layers.first().choices.last();
-    CHECK(detail.frame.right == 70 && detail.source == video.choices.first().source);
+    CHECK(detail.name == "Input (Detail)" && detail.frame.right == 70 &&
+          detail.source == video.choices.first().source);
     CHECK(converted.presets.first().layout.value(video.id) == detail.id);
     converted.recall(converted.presets.first().layout);
     CHECK(converted.preview[video.id].frame.right == 70 && !converted.program[video.id].frame.right);

@@ -397,6 +397,8 @@ template <class T> T *dialog() {
 }
 void gripMenu(int row, bool keyboard = false) {
     auto *grip = widget<QLabel>("layerGrip" + QString::number(row));
+    auto *area = layers->findChild<QWidget *>("plate-layers")->findChild<QScrollArea *>();
+    area->ensureWidgetVisible(grip, 2, 2);
     if (keyboard) {
         QKeyEvent key(QEvent::KeyPress, Qt::Key_F10, Qt::ShiftModifier);
         QApplication::sendEvent(grip, &key);
@@ -409,6 +411,7 @@ void gripMenu(int row, bool keyboard = false) {
 void hoverAdd(int row) {
     auto *tail = widget<QWidget>("sourceTail" + QString::number(row));
     auto *add = tail->findChild<QPushButton *>();
+    layers->findChild<QWidget *>("plate-layers")->findChild<QScrollArea *>()->ensureWidgetVisible(tail, 2, 2);
     auto bounds = tail->geometry();
     QEvent leave(QEvent::Leave);
     QApplication::sendEvent(tail, &leave);
@@ -433,7 +436,7 @@ void action(int row, QString key) {
             }
     }
     auto *m = qobject_cast<QMenu *>(QApplication::activePopupWidget());
-    require(m, "layer context menu");
+    require(m, QString("context menu for %1 on row %2").arg(key).arg(row));
     auto *a = m->findChild<QAction *>(key);
     require(a && a->isEnabled(), "menu action " + key);
     m->hide();
@@ -503,7 +506,7 @@ void checkMatches() {
     action(2, "include");
     for (auto key : {"layout0", "layout1"}) {
         auto *button = widget<QPushButton>(key);
-        require(button->toolTip().contains("Matches Preview") &&
+        require(button->accessibleName().contains("Matches Preview") &&
                     button->accessibleName().contains("Matches Program"),
                 "all matching layouts report both buses");
     }
@@ -514,10 +517,11 @@ void checkMatches() {
 void checkTiles() {
     auto *camera = tile(3, "Main camera");
     auto *square = tile(3, "Split camera");
-    require(!camera->accessibleName().contains("Used in Preview") &&
-                camera->toolTip().contains("Used in Program") &&
-                square->toolTip().contains("Used in Preview") &&
-                !square->toolTip().contains("Used in Program"),
+    require(camera->accessibleDescription().contains("staged framing") &&
+                !camera->accessibleName().contains("Used in Preview") &&
+                camera->accessibleName().contains("Used in Program") &&
+                square->accessibleName().contains("Used in Preview") &&
+                !square->accessibleName().contains("Used in Program"),
             "full and split tiles have separate tallies");
     auto red = outline(camera), green = outline(tile(2, "Split slides"));
     require(red.red() > red.green() + 80 && green.green() > green.red() + 70 &&
@@ -630,7 +634,7 @@ void checkCut(QString name, QImage expected, void (*next)(), int retries = 40) {
     next();
 }
 void verifyOrder() {
-    require(tile(2, "Main camera") && widget<QLabel>("summary3")->toolTip().startsWith("Presentation"),
+    require(tile(2, "Main camera") && widget<QLabel>("summary3")->accessibleName().startsWith("Presentation"),
             "collapsed layer order");
     require(delta(b, sample("before-order-take")) < 3, "drag off air");
 #ifdef __linux__
@@ -669,12 +673,12 @@ void verifyOrder() {
 }
 void dragLayer() {
     auto *maya = tile(1, "Maya Chen"), *jonas = tile(1, "Jonas Ellis");
-    require(maya->x() < jonas->x() && maya->toolTip().contains("Used in Preview") &&
-                !jonas->toolTip().contains("Used in Preview"),
+    require(maya->x() < jonas->x() && maya->accessibleName().contains("Used in Preview") &&
+                !jonas->accessibleName().contains("Used in Preview"),
             "reorder without activating shot");
     beginDrag(jonas, tile(0, "Field"), QPoint());
     releaseDrag();
-    require(tile(1, "Maya Chen")->toolTip().contains("Used in Preview") &&
+    require(tile(1, "Maya Chen")->accessibleName().contains("Used in Preview") &&
                 tile(1, "Jonas Ellis")->x() > tile(1, "Maya Chen")->x(),
             "cross-row drag cancelled");
     beginDrag(widget<QLabel>("layerGrip2"), widget<QLabel>("layerGrip3"), QPoint(0, 16));
@@ -862,7 +866,12 @@ void resizeShots(bool large) {
 #else
     slider->triggerAction(large ? QAbstractSlider::SliderToMaximum : QAbstractSlider::SliderToMinimum);
 #endif
-    auto *shot = tile(3, "Main camera")->findChild<QLabel *>("canvas");
+    auto *camera = tile(3, "Main camera");
+    auto *shot = camera->findChild<QLabel *>("canvas");
+    for (auto *label : camera->findChildren<QLabel *>())
+        if (label != shot)
+            require(camera->toolTip() == (label->text() == "Main camera" ? "" : "Main camera"),
+                    "only clipped tiles show the full name");
     require(shot->size() == (large ? QSize(144, 81) : QSize(64, 36)) && shot->pixmap().size() == shot->size(),
             "resize 16:9 canvas");
 }
@@ -908,7 +917,7 @@ void wideView() {
             for (auto id : {"layout0", "layout1"}) {
                 click("layout3");
                 click(id);
-                require(tile(3, "Main camera")->toolTip().contains("Used in Preview") &&
+                require(tile(3, "Main camera")->accessibleName().contains("Used in Preview") &&
                             delta(canvasTile(3, "Main camera"), cameraTile, {8, 18, 205, 118}) < 5,
                         "both saved layouts follow the edited camera tile");
             }
@@ -933,8 +942,8 @@ void compactView() {
                       ->findChild<QScrollArea *>()
                       ->widget()
                       ->findChildren<QLabel *>("summary1");
-    require(labels.size() == 2 && labels[0]->toolTip().contains("Jonas Ellis · Used in Preview") &&
-                labels[1]->toolTip().contains("Maya Chen · Used in Program") &&
+    require(labels.size() == 2 && labels[0]->accessibleName().contains("Jonas Ellis, Used in Preview") &&
+                labels[1]->accessibleName().contains("Maya Chen, Used in Program") &&
                 outline(labels[0]) == outline(widget<QPushButton>("layout3")) &&
                 outline(labels[1]) == outline(widget<QPushButton>("layout0")),
             "collapsed preview and program");
@@ -1187,12 +1196,12 @@ void dropStill() {
     auto prior = sample("before-drop");
     dropFile("slides.png");
     QTimer::singleShot(650, [prior] {
-        require(tile(0, "slides.png")->toolTip().contains("Used in Preview") &&
+        require(tile(0, "slides.png")->accessibleName().contains("Used in Preview") &&
                     delta(sample("after-drop"), prior) == 0,
                 "image dropped as shot off air");
         take(true, 250);
         QTimer::singleShot(1600, [] {
-            require(tile(0, "slides.png")->toolTip().contains("Program") &&
+            require(tile(0, "slides.png")->accessibleName().contains("Program") &&
                         sample("still-on-air").pixelColor(6, 6).green() > 190,
                     "dropped image on Program");
             click("clearLayer0");
@@ -1325,8 +1334,8 @@ void handoff() {
                     !obs_sceneitem_visible(previewItem("Maya Chen")),
                 "native changes survive with Plate off");
         plateMode(true);
-        require(tile(1, "Jonas Ellis")->toolTip().contains("Used in Preview") &&
-                    tile(1, "Maya Chen")->toolTip().contains("Used in Program"),
+        require(tile(1, "Jonas Ellis")->accessibleName().contains("Used in Preview") &&
+                    tile(1, "Maya Chen")->accessibleName().contains("Used in Program"),
                 "re-read actual native items");
         click("layout3");
         click("layout0");
@@ -1755,7 +1764,7 @@ void start() {
                     "layer order and tally restored");
             require(tile(1, "Maya Chen")->x() < tile(1, "Jonas Ellis")->x(), "shot order restored");
             require(widget<QSlider>("thumbnailSize")->value() == 7 &&
-                        widget<QLabel>("summary3")->toolTip().startsWith("Split slides") &&
+                        widget<QLabel>("summary3")->accessibleName().startsWith("Split slides") &&
                         !layers->findChild<QWidget *>("sourceTail3"),
                     "dock preferences restored");
             click("layout0");

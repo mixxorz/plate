@@ -19,7 +19,7 @@ Right-click the six-dot grip and choose **Collapse Layer** or **Expand Layer**. 
 
 Drag the **grip** up or down to change the stacking order in Preview. The top layer draws last. Drag a **shot** left or right within its layer to arrange the choices without selecting one. Release outside the dock to cancel. Layouts keep their shot references when either list moves.
 
-Green outlines mean Preview only. Red means Program, including a shot used on both sides. A tile shows its own staged framing on the whole canvas. A camera can be full-screen on Program and cropped in Preview. Hover to check both states. Inspect the OBS monitors before transitioning.
+Green outlines mean Preview only. Red means Program, including a shot used on both sides. A tile shows its own staged framing on the whole canvas. A camera can be full-screen on Program and cropped in Preview. Hover over a clipped tile label to see its full name. Inspect the OBS monitors before transitioning.
 
 ## Switching editors
 
@@ -48,7 +48,7 @@ Use OBS Image or Text for graphics. Create a new source to prepare a replacement
 
 - Item edits are staged. Source properties, filters, playback, interaction and external feeds can change every use immediately. Plate warns before opening shared controls. The native OBS toolbar, hotkeys and other plugins remain independent. Avoid editing active inputs or changing Studio Mode options on air.
 - Dropped files, new inputs and **Add Existing Source** use OBS audio. A visible Program item carries the input’s audio according to its mixer settings. Hiding its last use on Program takes that route off air. **Duplicate Tile** shares the same input. Mute, volume, monitoring, track assignments and playback are shared immediately across every use. Plate never changes them. Avoid capturing the same signal through two different inputs.
-- Older video-only tiles keep their routing, including when duplicated. Hover to identify them. To use native audio, choose **Add Existing Source** and stage a new tile. Check for a separate audio route before taking it.
+- Older video-only tiles keep their routing, including when duplicated. To use native audio, choose **Add Existing Source** and stage a new tile. Check for a separate audio route before taking it.
 - Plate checks actual transition sources and requires a separate Program snapshot. It pauses editing outside Studio Mode or during transitions. Use ordinary OBS scenes for fallback. Avoid nested scenes, feedback loops and untested source clones. Set canvas size first.
 - The stack, layouts, item settings and source IDs travel with the OBS collection. Copy external media separately. Back up `plugin_config/plate/graphics` with the collection for stills and lower thirds created in earlier builds. Existing PNG tiles keep their files and support OBS Image Properties and Filters. Missing graphics are listed in the docks. Restore the folder and reload. On upgrade from an earlier review, use a backup, switch to a regular scene and choose **Set Up Plate**. Plate converts percentage boxes to canvas coordinates and preserves layout participation. Retire the old output scenes manually after checking the new ones.
 - A single 1152 × 81 texture samples up to eight rotating video thumbnails at most five times per second while Layers is visible. Reused inputs share samples. Plate uses OBS item matrices for placement. Thumbnails isolate one shot, so compositing effects such as multiply depend on the actual background in Preview.

@@ -267,7 +267,7 @@ bool Stack::load(const QByteArray &data, QSize size) {
                         if (l.find(candidate)->frame == cue.frame)
                             id = candidate;
                     if (id.isEmpty()) {
-                        auto tile = base->duplicate(base->name + " · " + preset.name);
+                        auto tile = base->duplicate(base->name + " (" + preset.name + ")");
                         tile.frame = cue.frame;
                         tile.pending = true;
                         id = tile.id;
