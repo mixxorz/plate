@@ -12,7 +12,12 @@
 #include <memory>
 
 namespace plate {
+class Reorder;
 class Surface : public QObject {
+    friend class Reorder;
+    QPointer<Reorder> gestures;
+    QSet<QString> selection;
+    QString anchor;
     struct Panel {
         QPointer<QWidget> root, original;
         QPointer<QDockWidget> dock;
@@ -49,7 +54,8 @@ class Surface : public QObject {
     Panel panel(QString);
     void poll();
     void draw();
-    void reorder(int bank, const QString &layer, int from, int to);
+    void reorder(int bank, int from, int row, int gap);
+    void removeTiles(QSet<QString> ids);
     void updatePicture(const Thumbnail &);
     void stage(const std::function<void(Stack &)> &);
     void editLayer(QString, const std::function<void(Layer &, Cue &)> &);

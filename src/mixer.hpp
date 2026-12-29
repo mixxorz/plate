@@ -33,7 +33,7 @@ class Mixer {
     OBSSource scene(int) const;
     int identify(obs_source_t *) const;
     void resolveInputs(bool create = true);
-    void write(int, const Bus &, const QStringList &, bool reorder = true);
+    void write(int, const Bus &, const QStringList &);
     void mirrorNative(int, obs_source_t *, bool missingOnly = false);
     bool offAir() const;
     bool read(obs_source_t *, Bus &, bool);

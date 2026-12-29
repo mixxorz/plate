@@ -2,6 +2,7 @@
 #include <QCoreApplication>
 #include <QFile>
 #include <QThread>
+#include <algorithm>
 #include <cmath>
 #include <graphics/matrix4.h>
 #include <obs-frontend-api.h>
@@ -328,17 +329,21 @@ void Mixer::initialize() {
     sync();
     following = route.preview >= 0;
 }
-void Mixer::write(int index, const Bus &layout, const QStringList &order, bool reorder) {
+void Mixer::write(int index, const Bus &layout, const QStringList &order) {
     auto target = scene(index);
     if (!target || obs_source_active(target) || route.program == index)
         return;
     QMap<QString, OBSSceneItem> existing;
+    QStringList previous;
     for (auto &it : items(target)) {
         auto id = key(it);
-        if (!id.isEmpty())
+        if (!id.isEmpty()) {
             existing.insert(id, it);
+            previous << id;
+        }
     }
     QStringList managed;
+    QMap<QString, int> owners;
     for (auto it = order.crbegin(); it != order.crend(); ++it) {
         int row = state.order().indexOf(*it);
         if (row < 0)
@@ -375,13 +380,18 @@ void Mixer::write(int index, const Bus &layout, const QStringList &order, bool r
             if (obs_sceneitem_visible(item) != show)
                 obs_sceneitem_set_visible(item, show);
             managed << c.id;
-            reorder |= created;
+            owners[c.id] = row;
         }
     }
     importedFrames = nullptr;
     for (auto &i : existing)
         obs_sceneitem_remove(i);
-    if (reorder && !arrange(target, managed))
+    // Preserve native slots (including independent items between choices)
+    // unless layer membership or stacking actually requires regrouping.
+    previous.removeIf([&](const QString &id) { return !owners.contains(id); });
+    auto below = [&](const QString &a, const QString &b) { return owners.value(a) > owners.value(b); };
+    if ((previous.size() != managed.size() || !std::is_sorted(previous.cbegin(), previous.cend(), below)) &&
+        !arrange(target, managed))
         error = "Cannot reconcile the Plate item order. Check OBS Sources.";
 }
 // Match the off-air bank after a Take. For explicit recovery, add only
@@ -454,7 +464,9 @@ bool Mixer::read(obs_source_t *s, Bus &layout, bool draft) {
                 problem = "Conflicting Plate item. Undo the native change.";
             byId[id] = i;
             auto owner = owners.value(id);
-            if (orderedLayers.isEmpty() || orderedLayers.first() != owner) {
+            // A moved off-air tile can still have a hidden item in its old
+            // Program slot until that bank becomes editable again.
+            if (draft && (orderedLayers.isEmpty() || orderedLayers.first() != owner)) {
                 if (orderedLayers.contains(owner))
                     problem = "Keep each Plate layer’s choices together.";
                 orderedLayers.prepend(owner);
@@ -772,7 +784,7 @@ bool Mixer::sync() {
                     obs_scene_from_source(pre),
                     [](void *data, obs_scene_t *) {
                         auto &m = *static_cast<Mixer *>(data);
-                        m.write(m.route.preview, m.state.preview, m.state.order(), false);
+                        m.write(m.route.preview, m.state.preview, m.state.order());
                     },
                     this);
             } else {
@@ -843,10 +855,9 @@ bool Mixer::stage(const std::function<void(Stack &)> &edit) {
     if (!editable())
         return false;
     error.clear();
-    const auto before = state.order();
     edit(state);
     resolveInputs();
-    write(route.preview, state.preview, state.order(), before != state.order());
+    write(route.preview, state.preview, state.order());
     sync();
     return true;
 }

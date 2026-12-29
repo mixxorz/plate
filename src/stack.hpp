@@ -3,6 +3,7 @@
 #include <QJsonArray>
 #include <QList>
 #include <QMap>
+#include <QSet>
 #include <QSize>
 #include <QString>
 #include <QUuid>
@@ -76,6 +77,9 @@ struct Stack {
     bool matches(const Layout &, const Bus &) const;
     Layout included(const Layout &) const;
     void recall(const Layout &);
+    QString moveTiles(const QSet<QString> &, int row, int gap);
+    QString removalBlock(const QSet<QString> &) const;
+    QString removeTiles(const QSet<QString> &);
     void erase(const QString &layer);
     QByteArray save() const;
     bool load(const QByteArray &, QSize canvas = {1920, 1080});

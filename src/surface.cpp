@@ -241,6 +241,8 @@ QLabel *tileFace(QToolButton *btn, const QString &name, int scale) {
     picture->setAttribute(Qt::WA_TransparentForMouseEvents);
     auto *label = new QLabel;
     label->setAttribute(Qt::WA_TransparentForMouseEvents);
+    label->setObjectName("tileCaption");
+    label->setBackgroundRole(QPalette::Highlight);
     tileCaption(btn, label, name, picture->width());
     body->addWidget(label, 1);
     btn->setFixedSize(body->sizeHint());
@@ -333,6 +335,10 @@ bool Surface::eventFilter(QObject *object, QEvent *event) {
     if ((event->type() == QEvent::Enter || event->type() == QEvent::FocusIn) &&
         object->objectName().startsWith("sourceTail") &&
         (!mix || mix->route.busy || !layers.add->isEnabled()))
+        return true;
+    if ((event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick) &&
+        object->objectName().startsWith("clearLayer") &&
+        (static_cast<QMouseEvent *>(event)->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)))
         return true;
     if (mix && mix->route.busy &&
         (qobject_cast<QAbstractButton *>(object) || object->property("plateLayerId").isValid()) &&
@@ -447,6 +453,9 @@ Surface::~Surface() {
     delete mode.data();
 }
 void Surface::detach() {
+    selection.clear();
+    anchor.clear();
+    gestures = nullptr;
     timer.stop();
     if (layers.dock && layers.dock->parentWidget())
         layers.dock->parentWidget()->removeEventFilter(this);
@@ -506,6 +515,8 @@ void Surface::tbarMoved() {
 void Surface::transitionStopped() {
     if (!mix)
         return;
+    if (gestures)
+        gestures->cancel();
     mix->transitionStopped();
     // The video-stop event sometimes precedes the final audio mix.
     // Wait for both buses to settle before changing either tally.
@@ -516,8 +527,11 @@ void Surface::poll() {
     if (!layers.root || !layouts.root || !mix)
         return;
     bool changed = mix->sync() || refresh;
-    if (mix->route.busy)
+    if (mix->route.busy) {
+        if (gestures)
+            gestures->cancel();
         return;
+    }
     if (timer.interval() != 125)
         timer.start(125);
     refresh = false;
@@ -595,7 +609,7 @@ void Surface::editLayer(QString id, const std::function<void(Layer &, Cue &)> &e
                 edit(l, s.preview[id]);
     });
 }
-void Surface::reorder(int bank, const QString &layer, int from, int to) {
+void Surface::reorder(int bank, int from, int row, int gap) {
     if (!mix)
         return;
     // A hotkey can start a transition between mouse press and release.
@@ -603,17 +617,44 @@ void Surface::reorder(int bank, const QString &layer, int from, int to) {
         draw();
         return;
     }
-    if (layer.isEmpty()) {
-        stage([=](Stack &s) { s.layers.move(from, to); });
+    if (from >= 0) {
+        stage([=](Stack &s) { s.layers.move(from, row); });
     } else {
-        // Shot order is presentation only. Keep the native item selection intact.
-        const auto row = mix->state.order().indexOf(layer);
-        if (row < 0)
+        auto next = mix->state;
+        message = next.moveTiles(selection, row, gap);
+        if (!message.isEmpty()) {
+            draw();
             return;
-        mix->state.layers[row].choices.move(from, to);
-        draw();
+        }
+        const auto &dest = mix->state.layers.at(row);
+        bool within = std::all_of(selection.cbegin(), selection.cend(),
+                                  [&](const QString &id) { return dest.find(id); });
+        if (within) {
+            // Only the display order changed. Preserve the native scene selection.
+            mix->state = next;
+            draw();
+        } else
+            stage([&](Stack &s) { s = next; });
     }
     obs_frontend_save();
+}
+void Surface::removeTiles(QSet<QString> ids) {
+    if (!mix || !mix->editable() || ids.isEmpty() || !unavailable.isEmpty())
+        return;
+    message = mix->state.removalBlock(ids);
+    if (!message.isEmpty()) {
+        draw();
+        return;
+    }
+    QString question = QString("Remove %1 selected tiles?").arg(ids.size());
+    if (ids.size() == 1)
+        for (const auto &l : mix->state.layers)
+            if (const auto *tile = l.find(*ids.begin()))
+                question = "Remove tile “" + tile->name + "”?";
+    confirmRemoval(question + " This cannot be undone.", [this, ids](Stack &s) {
+        // The native transition can finish while the confirmation is open.
+        mix->error = s.removeTiles(ids);
+    });
 }
 void Surface::draw() {
     if (!layers.root || !layouts.root || !mix || (configured && mix->route.busy))
@@ -621,6 +662,8 @@ void Surface::draw() {
     configured = mix->ready();
     videoSize = canvas();
     thumbnails.clear();
+    bool focused = layers.scroll->isAncestorOf(QApplication::focusWidget()) && !selection.isEmpty();
+    gestures = nullptr;
     auto *rows = content(layers.scroll), *list = content(layouts.scroll);
     const auto &s = mix->state;
     auto r = mix->route;
@@ -663,7 +706,7 @@ void Surface::draw() {
         info = "Set up two OBS scenes for Preview and Program. Your current scene stays on air.";
     else if (!enabled)
         info = "Start Plate in Preview to edit layers.";
-    else if (!mix->nativeWarning.isEmpty())
+    else if (info.isEmpty() && !mix->nativeWarning.isEmpty())
         info = mix->nativeWarning;
     else if (s.layers.isEmpty())
         info = "Drop an image or video here, or start with Add Layer.";
@@ -723,10 +766,12 @@ void Surface::draw() {
     auto *preview = bus(s, r.preview), *program = bus(s, r.program);
     const auto &draft = s.fresh ? s.program : s.preview;
     auto *body = rows->parentWidget();
-    Reorder *order = nullptr;
-    if (enabled && s.layers.size() > 1)
-        order = new Reorder(body, layers.scroll, Qt::Vertical,
-                            [this, bank = r.preview](int from, int to) { reorder(bank, {}, from, to); });
+    if (enabled)
+        gestures = new Reorder(*this, body);
+    else {
+        selection.clear();
+        anchor.clear();
+    }
     for (int row = 0; row < s.layers.size(); ++row) {
         const auto &l = s.layers.at(row);
         const auto id = l.id;
@@ -756,8 +801,8 @@ void Surface::draw() {
         grip->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(grip, &QWidget::customContextMenuRequested, this,
                 [=](QPoint pt) { layerMenu(id, grip->mapToGlobal(pt)); });
-        if (order)
-            order->add(grip);
+        if (gestures)
+            gestures->lane(grip);
         grip->installEventFilter(this);
         line->addWidget(grip);
         const auto next = preview ? preview->value(id) : cue;
@@ -788,26 +833,26 @@ void Surface::draw() {
         clear->setAccessibleName(QString("Layer %1, ").arg(row + 1) + clear->accessibleName());
         icon->setPixmap(clearIcon(icon->size()));
         line->addWidget(clear);
-        connect(clear, &QToolButton::clicked, this,
-                [this, id] { editLayer(id, [](Layer &, Cue &next) { next.visible = false; }); });
-        Reorder *shots = nullptr;
-        if (enabled && l.choices.size() > 1)
-            shots =
-                new Reorder(body, layers.scroll, Qt::Horizontal,
-                            [this, id, bank = r.preview](int from, int to) { reorder(bank, id, from, to); });
+        connect(clear, &QToolButton::clicked, this, [this, id] {
+            selection.clear();
+            anchor.clear();
+            editLayer(id, [](Layer &, Cue &next) { next.visible = false; });
+        });
         for (const auto &choice : l.choices) {
             const auto key = choice.source.isEmpty() ? choice.asset() : choice.source;
             auto *btn = new Tally<QToolButton>(choice.name, preview && staged == choice.id,
                                                program && onAir == choice.id);
             btn->setObjectName(QString("shot%1_%2").arg(row).arg(choice.id));
 
-            if (shots)
-                shots->add(btn);
+            if (gestures)
+                gestures->tile(choice.id, btn);
             auto *picture = tileFace(btn, choice.name, s.thumbnailScale);
             thumbnails.append({key, choice.id, picture});
             updatePicture(thumbnails.last());
             line->addWidget(btn);
             connect(btn, &QToolButton::clicked, this, [this, id, choiceId = choice.id] {
+                selection = {choiceId};
+                anchor = choiceId;
                 editLayer(id, [&](Layer &l, Cue &c) {
                     if (auto *ch = l.find(choiceId))
                         c.frame = ch->frame;
@@ -831,9 +876,16 @@ void Surface::draw() {
         add->setAccessibleName(tail->accessibleName());
         connect(add, &QPushButton::clicked, this,
                 [=] { sourceMenu(id, add->mapToGlobal(add->rect().bottomLeft())); });
+        if (gestures)
+            gestures->tail(tail, add);
         line->addWidget(tail, 1);
     }
-    layers.scroll->setWidget(rows->parentWidget());
+    layers.scroll->setWidget(body);
+    if (gestures) {
+        gestures->restore();
+        if (focused && !selection.isEmpty())
+            body->setFocus();
+    }
     if (configured && !enabled) {
         for (auto *b : layers.scroll->widget()->findChildren<QAbstractButton *>())
             if (b->objectName() != "setup" && b->objectName() != "restoreNative" &&
@@ -986,30 +1038,14 @@ void Surface::tileMenu(QString id, QPoint point, QString choice) {
                 });
             });
         });
-        const bool live = s.program.value(id).visible && s.program.value(id).choice == choice;
-        QString layout;
-        for (const auto &p : s.presets)
-            if (p.layout.value(id) == choice) {
-                layout = p.name;
-                break;
-            }
-        auto *remove = menuAction(m, "removeChoice", "Remove Tile…", [=, label = ch->name] {
-            confirmRemoval("Remove tile “" + label + "” from this layer?", [=](Stack &stack) {
-                for (auto &l : stack.layers)
-                    if (l.id == id) {
-                        if (stack.program.value(id).visible && stack.program.value(id).choice == choice)
-                            return;
-                        l.choices.removeIf([&](auto &c) { return c.id == choice; });
-                        if (stack.preview.value(id).choice == choice)
-                            stack.preview.remove(id);
-                    }
-            });
-        });
-        if (live || !layout.isEmpty()) {
+        const auto ids = selection.contains(choice) ? selection : QSet<QString>{choice};
+        const auto label =
+            ids.size() == 1 ? QString("Remove Tile…") : QString("Remove %1 Tiles…").arg(ids.size());
+        auto *remove = menuAction(m, "removeChoice", label, [this, ids] { removeTiles(ids); });
+        const auto block = s.removalBlock(ids);
+        if (!block.isEmpty()) {
             remove->setEnabled(false);
-            remove->setText(live ? "Remove Tile (on Program)" : "Remove Tile (used by layout)");
-            remove->setToolTip(live ? "Take this tile off Program first."
-                                    : "Update or remove layout “" + layout + "” first.");
+            remove->setToolTip(block);
         }
     }
     m->popup(point);
@@ -1185,6 +1221,8 @@ void Surface::addChoice(QString id, Choice c) {
             if (w && h)
                 c.frame.sx = c.frame.sy = qMin(float(canvas().width()) / w, float(canvas().height()) / h);
         }
+        selection.clear();
+        anchor.clear();
         l.choices << c;
         l.collapsed = false;
         s.preview[id] = {c.id, true, c.frame};

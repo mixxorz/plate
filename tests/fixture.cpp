@@ -671,16 +671,79 @@ void verifyOrder() {
         });
     });
 }
+void editTiles() {
+    auto selected = [](QToolButton *tile) { return tile->accessibleDescription().startsWith("Selected."); };
+    auto key = [](int code) {
+        QApplication::setActiveWindow(window);
+        auto *target = QApplication::focusWidget();
+        require(target, "Layers focus");
+        QKeyEvent event(QEvent::KeyPress, code, Qt::NoModifier);
+        QApplication::sendEvent(target, &event);
+        QApplication::processEvents();
+    };
+    auto modifier = [](QToolButton *tile, Qt::KeyboardModifier mod) {
+        QApplication::setActiveWindow(window);
+        auto p = tile->rect().center();
+        for (auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+            QMouseEvent e(type, p, tile->mapToGlobal(p), Qt::LeftButton,
+                          type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, mod);
+            QApplication::sendEvent(tile, &e);
+        }
+    };
+    widget<QSlider>("thumbnailSize")->setValue(4);
+    duplicate(0, "Copy one");
+    duplicate(0, "Copy two");
+    tile(0, "Field")->click();
+    auto *first = tile(0, "Copy one"), *last = tile(0, "Copy two");
+    modifier(last, Qt::ShiftModifier);
+    require(selected(first) && selected(last) && selected(tile(0, "Field")), "inclusive Shift range");
+    modifier(first, Qt::ControlModifier);
+    require(!selected(first) && selected(last), "toggle one tile");
+    key(Qt::Key_Escape);
+    require(!selected(last) && !selected(tile(0, "Field")), "escape deselects");
+    auto *tail = widget<QWidget>("sourceTail0");
+    auto *area = layers->findChild<QWidget *>("plate-layers")->findChild<QScrollArea *>();
+    auto start = QPoint(6, 6);
+    area->ensureVisible(tail->x() + 6, tail->y() + 6, 10, 10);
+    pressed = tail;
+    dropPoint = first->mapToGlobal(first->rect().center());
+    pointerEvent(QEvent::MouseButtonPress, tail->mapToGlobal(start));
+    pointerEvent(QEvent::MouseMove, dropPoint);
+    releaseDrag();
+    require(selected(first) && selected(last) && !selected(tile(0, "Field")) &&
+                tile(0, "Field")->accessibleName().contains("Used in Preview"),
+            "marquee preserves preview");
+    beginDrag(first, tile(1, "Maya Chen"), QPoint(18, 0));
+    releaseDrag();
+    require(selected(tile(1, "Copy one")) && tile(1, "Copy one")->x() < tile(1, "Copy two")->x() &&
+                tile(1, "Maya Chen")->accessibleName().contains("Used in Preview"),
+            "move group between layers");
+    key(Qt::Key_Backspace);
+    auto *box = dialog<QMessageBox>();
+    require(box->text().contains("2 selected tiles"), "one confirmation for the group");
+    box->button(QMessageBox::Cancel)->click();
+    modifier(tile(1, "Copy two"), Qt::ControlModifier);
+    modifier(tile(1, "Copy two"), Qt::ControlModifier);
+    key(Qt::Key_Delete);
+    dialog<QMessageBox>()->button(QMessageBox::Yes)->click();
+    require(tile(0, "Field")->accessibleName().contains("Used in Program") &&
+                tile(1, "Maya Chen")->accessibleName().contains("Used in Preview"),
+            "shared originals retained");
+    for (auto *b : area->widget()->findChildren<QToolButton *>())
+        require(!b->accessibleName().startsWith("Copy "), "both duplicates removed");
+    widget<QSlider>("thumbnailSize")->setValue(7);
+}
 void dragLayer() {
     auto *maya = tile(1, "Maya Chen"), *jonas = tile(1, "Jonas Ellis");
     require(maya->x() < jonas->x() && maya->accessibleName().contains("Used in Preview") &&
                 !jonas->accessibleName().contains("Used in Preview"),
             "reorder without activating shot");
-    beginDrag(jonas, tile(0, "Field"), QPoint());
+    beginDrag(jonas, widget<QLabel>("summary2"), QPoint());
     releaseDrag();
     require(tile(1, "Maya Chen")->accessibleName().contains("Used in Preview") &&
                 tile(1, "Jonas Ellis")->x() > tile(1, "Maya Chen")->x(),
-            "cross-row drag cancelled");
+            "collapsed drop cancelled");
+    editTiles();
     beginDrag(widget<QLabel>("layerGrip2"), widget<QLabel>("layerGrip3"), QPoint(0, 16));
     QTimer::singleShot(300, [] {
         require(widget<QWidget>("plateDropIndicator")->height() <= 4, "layer insertion mark");

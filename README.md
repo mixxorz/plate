@@ -17,7 +17,11 @@ Widen **Plate Layouts** to arrange presets side by side. Narrow it to stack them
 
 Right-click the six-dot grip and choose **Collapse Layer** or **Expand Layer**. With keyboard focus on the grip, press Shift+F10 or Space. The selected shot and any different live shot remain visible by name. The **Thumbnails** slider adjusts thumbnails across the dock. Both preferences are saved with the scene collection and leave Preview and Program unchanged.
 
-Drag the **grip** up or down to change the stacking order in Preview. The top layer draws last. Drag a **shot** left or right within its layer to arrange the choices without selecting one. Release outside the dock to cancel. Layouts keep their shot references when either list moves.
+Drag the **grip** up or down to change the stacking order in Preview. The top layer draws last. Drag a tile to reorder it or move it to another expanded layer. Release outside the dock to cancel.
+
+Drag from empty space across tiles to select a group. Ctrl-click (Command-click on Mac) toggles a tile. Shift-click extends the selection in reading order. The highlighted names are your edit selection. These gestures leave Preview and Program alone. Press Escape to deselect.
+
+Drag a selected tile to move the group together. A staged tile follows the move and layouts keep their choices. Plate blocks moves that would put two staged or saved choices in one layer, move a live tile into another layer, or change whether a saved choice is held. Delete or Backspace in Layers asks once to remove the selection. If any tile is live or used by a layout, the entire group stays in place.
 
 Green outlines mean Preview only. Red means Program, including a shot used on both sides. A tile shows its own staged framing on the whole canvas. A camera can be full-screen on Program and cropped in Preview. Hover over a clipped tile label to see its full name. Inspect the OBS monitors before transitioning.
 

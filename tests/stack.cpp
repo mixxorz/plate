@@ -12,6 +12,45 @@ using namespace plate;
         }                                                                                                    \
     } while (false)
 int main() {
+    Stack groups;
+    Layer a, b, c;
+    Choice one{"One", uid()}, two = one.duplicate("Two"), three{"Three", uid()}, four{"Four", uid()};
+    two.frame.left = 15;
+    a.choices = {one, two};
+    b.choices = {three};
+    c.choices = {four};
+    groups.layers = {a, b, c};
+    groups.program[a.id] = {one.id, true, {}};
+    groups.preview[a.id] = {two.id, true, two.frame};
+    groups.presets.append({"Split", {{a.id, two.id}, {b.id, three.id}, {c.id, QString{}}}});
+    auto unchanged = groups.save();
+    CHECK(!groups.moveTiles({one.id, three.id}, 2, 0).isEmpty());
+    CHECK(!groups.moveTiles({two.id, three.id}, 2, 0).isEmpty());
+    CHECK(!groups.removeTiles({three.id, four.id}).isEmpty());
+    CHECK(!groups.removeTiles({one.id, four.id}).isEmpty());
+    CHECK(groups.save() == unchanged);
+    groups.preview[c.id] = {four.id, true, {}};
+    CHECK(!groups.moveTiles({two.id}, 2, 1).isEmpty());
+    groups.preview.clear();
+    groups.recall(groups.presets.first().layout);
+    CHECK(groups.moveTiles({two.id}, 2, 1).isEmpty());
+    CHECK(groups.preview.value(c.id).choice == two.id && !groups.preview.value(a.id).visible);
+    groups.preview.clear();
+    groups.recall(groups.presets.first().layout);
+    CHECK(groups.preview[c.id].frame.left == 15 && groups.preview[b.id].choice == three.id);
+    CHECK(groups.program[a.id].choice == one.id && groups.layers.at(2).choices.last().source == one.source);
+    CHECK(groups.moveTiles({one.id}, 0, 1).isEmpty());
+    Stack afterMove;
+    CHECK(afterMove.load(groups.save()) && afterMove.save() == groups.save());
+    CHECK(afterMove.moveTiles({two.id, four.id}, 2, 0).isEmpty());
+    CHECK(afterMove.layers.at(2).choices.last().id == two.id);
+    groups.presets.clear();
+    groups.preview.clear();
+    CHECK(groups.moveTiles({three.id, two.id}, 0, 0).isEmpty());
+    CHECK(groups.layers.first().choices.first().id == three.id &&
+          groups.layers.first().choices.at(1).id == two.id);
+    CHECK(groups.removeTiles({two.id, three.id}).isEmpty());
+    CHECK(groups.layers.first().choices.size() == 1 && groups.layers.first().choices.first().id == one.id);
     Stack s;
     Layer title, video;
     CHECK(!title.independent && !video.independent);

@@ -1,32 +1,49 @@
 #pragma once
-
-#include <QList>
+#include <QRubberBand>
 #include <QScrollArea>
+#include <QSet>
 #include <QTimer>
-#include <functional>
 
 namespace plate {
-// One ordered group per axis: the layer grips, or the shots of a single layer.
-// Keep the gesture inside the dock so native buttons retain normal click,
-// keyboard and context menu behavior without starting a nested drag event loop.
+class Surface;
+// One gesture owner for the whole scrollable stack. Positions are in
+// content coordinates so a selection stays anchored while the view scrolls.
 class Reorder final : public QObject {
+    Surface &surface;
     QWidget *body;
     QScrollArea *scroll;
-    Qt::Orientation axis;
-    std::function<void(int, int)> move;
-    QList<QWidget *> handles;
-    QWidget *marker;
+    QWidget *marker, *pressed = nullptr;
+    QRubberBand *rubber;
     QTimer pan;
+    int bank;
+    struct Tile {
+        QString id;
+        QWidget *button;
+    };
+    struct Row {
+        QWidget *grip;
+        QWidget *tail = nullptr;
+        QList<Tile> tiles;
+    };
+    QList<Row> rows;
+    enum Gesture { LayerDrag, TileDrag, Marquee } gesture;
+    int from, row, gap;
+    QString key;
     QPoint start, pointer;
-    int from = -1;
     bool dragging = false;
-
+    Qt::KeyboardModifiers modifiers;
+    QSet<QString> original;
     bool eventFilter(QObject *, QEvent *) override;
-    int destination();
-    void cancel();
+    void track();
+    void select(const QSet<QString> &);
+    void click();
 
   public:
-    Reorder(QWidget *, QScrollArea *, Qt::Orientation, std::function<void(int, int)>);
-    void add(QWidget *);
+    Reorder(Surface &, QWidget *);
+    void lane(QWidget *);
+    void tile(const QString &, QWidget *);
+    void tail(QWidget *, QWidget *);
+    void restore();
+    void cancel();
 };
 } // namespace plate

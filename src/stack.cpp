@@ -81,6 +81,98 @@ void Stack::recall(const Layout &m) {
             preview[l.id].visible = false;
     }
 }
+// A gap is measured before removing the original tiles. Gather in display
+// order, regardless of the order in which the operator selected them.
+QString Stack::moveTiles(const QSet<QString> &ids, int row, int gap) {
+    if (row < 0 || row >= layers.size() || layers.at(row).collapsed || gap < 0 ||
+        gap > layers.at(row).choices.size())
+        return "Drop on an expanded layer.";
+    const auto target = layers.at(row).id;
+    auto next = preview;
+    auto saved = presets;
+    QList<Choice> moving;
+    int insert = gap;
+    for (const auto &l : std::as_const(layers)) {
+        int count = 0;
+        for (int i = 0; i < l.choices.size(); ++i) {
+            const auto &tile = l.choices.at(i);
+            if (!ids.contains(tile.id))
+                continue;
+            moving << tile;
+            ++count;
+            if (l.id == target && i < gap)
+                --insert;
+        }
+        if (!count || l.id == target)
+            continue;
+        const auto live = program.value(l.id);
+        if (live.visible && ids.contains(live.choice))
+            return "Take the selected tiles off Program before moving them to another layer.";
+        auto staged = next.value(l.id);
+        if (ids.contains(staged.choice)) {
+            if (staged.visible && next.value(target).visible)
+                return "Two staged tiles cannot share a layer. Clear one in Preview first.";
+            if (staged.visible)
+                next[target] = staged;
+            next.remove(l.id);
+        }
+        for (auto &preset : saved) {
+            auto &layout = preset.layout;
+            if (!layout.contains(l.id))
+                continue;
+            if (ids.contains(layout.value(l.id))) {
+                if (!layout.value(target).isEmpty())
+                    return "“" + preset.name + "” uses both tiles. Update the layout first.";
+                if (l.independent != layers.at(row).independent)
+                    return "Match Hold Across Layouts on both layers before moving saved tiles.";
+                layout[target] = layout.value(l.id);
+                layout[l.id].clear();
+            } else if (!l.independent && !layers.at(row).independent && layers.at(row).choices.isEmpty() &&
+                       !layout.contains(target))
+                layout[target] = QString{};
+            if (count == l.choices.size())
+                layout.remove(l.id);
+        }
+    }
+    if (moving.size() != ids.size())
+        return "Selection changed. Select the tiles again.";
+    for (auto &l : layers) {
+        l.choices.removeIf([&](const Choice &c) { return ids.contains(c.id); });
+        if (l.id != target && ids.contains(program.value(l.id).choice))
+            program.remove(l.id);
+    }
+    for (const auto &c : moving)
+        layers[row].choices.insert(insert++, c);
+    preview = next;
+    presets = saved;
+    return {};
+}
+QString Stack::removalBlock(const QSet<QString> &ids) const {
+    for (const auto &cue : program)
+        if (cue.visible && ids.contains(cue.choice))
+            return "Take the selected tiles off Program first.";
+    for (const auto &preset : presets)
+        for (const auto &id : preset.layout)
+            if (ids.contains(id))
+                return "Update or remove layout “" + preset.name + "” first.";
+    int found = 0;
+    for (const auto &l : layers)
+        for (const auto &c : l.choices)
+            found += ids.contains(c.id);
+    return found == ids.size() ? QString{} : "Selection changed. Select the tiles again.";
+}
+QString Stack::removeTiles(const QSet<QString> &ids) {
+    auto reason = removalBlock(ids);
+    if (!reason.isEmpty())
+        return reason;
+    for (auto &l : layers) {
+        l.choices.removeIf([&](const Choice &c) { return ids.contains(c.id); });
+        for (auto *bus : {&preview, &program})
+            if (ids.contains(bus->value(l.id).choice))
+                bus->remove(l.id);
+    }
+    return {};
+}
 void Stack::erase(const QString &id) {
     if (program.value(id).visible)
         return;
