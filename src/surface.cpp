@@ -41,7 +41,7 @@ template <class Base> class Tally final : public Base {
     }
 
   public:
-    Tally(const QString &name, bool pvw, bool pgm) : preview(pvw), program(pgm) {
+    Tally(const QString &name, bool pvw, bool pgm, bool clear = false) : preview(pvw), program(pgm) {
         constexpr bool shot = !std::is_same_v<Base, QPushButton>;
         QStringList labels{name};
         if (preview)
@@ -49,12 +49,77 @@ template <class Base> class Tally final : public Base {
         if (program)
             labels << (shot ? "Used in Program" : "Matches Program");
         if constexpr (std::is_same_v<Base, QToolButton>)
-            labels << "Thumbnail shows staged framing";
+            if (!clear)
+                labels << "Thumbnail shows staged framing";
         auto description = labels.join(" · ");
         this->setAccessibleName(description);
         this->setToolTip(description);
     }
 };
+// Reflow the same buttons as the dock resizes, including while a Take is
+// locked. A single preset in a wide dock should still be button-sized.
+class LayoutGrid final : public QWidget {
+    QList<QWidget *> cells;
+    void resizeEvent(QResizeEvent *) override {
+        constexpr int gap = 4;
+        const int columns = qMax(1, (width() + gap) / (144 + gap));
+        const int w = qMin(216, (width() + gap) / columns - gap);
+        const int h = qMax(38, fontMetrics().height() + 20);
+        for (int i = 0; i < cells.size(); ++i)
+            cells[i]->setGeometry(i % columns * (w + gap), i / columns * (h + gap), w, h);
+        const int rows = (cells.size() + columns - 1) / columns;
+        setFixedHeight(rows * (h + gap) - gap);
+    }
+
+  public:
+    void add(QWidget *cell) {
+        cell->setParent(this);
+        cells.append(cell);
+    }
+};
+
+class LayoutName final : public QLabel {
+    QString name;
+    void resizeEvent(QResizeEvent *) override {
+        setText(fontMetrics().elidedText(name, Qt::ElideRight, width()));
+    }
+
+  public:
+    explicit LayoutName(const QString &title) : name(title) {
+        setTextFormat(Qt::PlainText);
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+    }
+};
+
+class Grip final : public QLabel {
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(Qt::NoPen);
+        p.setBrush(palette().color(QPalette::WindowText));
+        p.setOpacity(.58);
+        for (int x : {-3, 3})
+            for (int y : {-6, 0, 6})
+                p.drawEllipse(rect().center() + QPoint(x, y), 2, 2);
+    }
+};
+
+QPixmap clearIcon(QSize size) {
+    QPixmap canvas(size);
+    canvas.fill(Qt::black);
+    QPainter p(&canvas);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.translate(canvas.rect().center());
+    p.setPen(QPen(QColor(210, 210, 210), 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.drawPolygon(QPolygon{{-11, -4}, {-1, -9}, {9, -4}, {-1, 1}});
+    for (int y : {0, 4})
+        p.drawPolyline(QPolygon{{-11, y}, {-1, y + 5}, {1, y + 4}});
+    p.drawLine(5, 3, 11, 9);
+    p.drawLine(11, 3, 5, 9);
+    return canvas;
+}
+
 QAction *menuAction(QMenu *menu, const QString &key, const QString &text, std::function<void()> run) {
     auto *a = menu->addAction(text);
     a->setObjectName(key);
@@ -106,6 +171,22 @@ void reveal(QScrollArea *scroll, const QString &name) {
                 scroll->ensureWidgetVisible(item, 4, 4);
         });
 }
+QLabel *tileFace(QToolButton *btn, const QString &name, int scale) {
+    btn->setAutoRaise(true);
+    auto *body = new QVBoxLayout(btn);
+    body->setContentsMargins(5, 4, 5, 4);
+    body->setSpacing(2);
+    auto *picture = new QLabel;
+    picture->setObjectName("canvas");
+    picture->setFixedSize(16 * scale, 9 * scale);
+    picture->setAlignment(Qt::AlignCenter);
+    body->addWidget(picture);
+    picture->setAttribute(Qt::WA_TransparentForMouseEvents);
+    caption(body, name, picture->width())->setAlignment(Qt::AlignCenter);
+    btn->setFixedSize(body->sizeHint());
+    return picture;
+}
+
 bool isMovie(const QString &path) {
     static const QStringList video{"mp4", "mov", "mkv", "m4v", "avi", "webm"};
     return video.contains(QFileInfo(path).suffix().toLower());
@@ -128,7 +209,7 @@ Surface::Panel Surface::panel(QString add) {
     v->setSpacing(4);
     p.scroll = new QScrollArea;
     p.scroll->setWidgetResizable(true);
-    v->addWidget(p.scroll);
+    v->addWidget(p.scroll, 1);
     p.status = new QLabel;
     p.status->setWordWrap(true);
     v->addWidget(p.status);
@@ -169,6 +250,16 @@ Surface::Surface() {
         obs_frontend_save();
     });
     layers.add->setObjectName("addLayer");
+    returnScene = new QPushButton("Preview Original");
+    returnScene->setObjectName("returnScene");
+    returnScene->setToolTip("Stage your previous OBS scene. Use Transition to take it.");
+    layouts.bar->addWidget(returnScene);
+    connect(returnScene, &QPushButton::clicked, this, [this] {
+        if (mix) {
+            mix->leave();
+            draw();
+        }
+    });
     layouts.add->setObjectName("saveLayout");
     connect(layers.add, &QPushButton::clicked, this, [this] {
         ask("Layer name", {}, [this](QString n) {
@@ -189,9 +280,17 @@ Surface::Surface() {
     });
     connect(&timer, &QTimer::timeout, this, &Surface::poll);
 }
+void Surface::arrangeFooter() {
+    int minimum = layouts.add->sizeHint().width() + returnScene->sizeHint().width() + 20;
+    layouts.bar->setDirection(!returnScene->isHidden() && layouts.root->width() < minimum
+                                  ? QBoxLayout::TopToBottom
+                                  : QBoxLayout::LeftToRight);
+}
 // Do not take ownership of OBS's scene list or source model. They must
 // remain connected to the canvas and retain their original QObject parents.
 bool Surface::eventFilter(QObject *object, QEvent *event) {
+    if (object == layouts.root && event->type() == QEvent::Resize)
+        arrangeFooter();
     if (mix && mix->route.busy && qobject_cast<QAbstractButton *>(object) &&
         (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick ||
          event->type() == QEvent::KeyPress || event->type() == QEvent::ContextMenu))
@@ -380,8 +479,7 @@ void Surface::poll() {
         monitor.reset();
         return;
     }
-    if (changed || narrow != (layers.root->width() < 360) || configured != mix->ready() ||
-        canvas() != videoSize)
+    if (changed || configured != mix->ready() || canvas() != videoSize)
         draw();
     if (layers.root->isVisible()) {
         if (!monitor) {
@@ -473,7 +571,6 @@ void Surface::draw() {
     if (!layers.root || !layouts.root || !mix || (configured && mix->route.busy))
         return;
     configured = mix->ready();
-    narrow = layers.root->width() < 360;
     videoSize = canvas();
     thumbnails.clear();
     auto *rows = content(layers.scroll), *list = content(layouts.scroll);
@@ -580,19 +677,8 @@ void Surface::draw() {
             }
         });
     }
-    QPushButton *back = nullptr;
-    if (enabled && r.program >= 0 && mix->canReturn()) {
-        back = new QPushButton("Preview Original");
-        back->setObjectName("returnScene");
-        back->setToolTip("Stage your previous OBS scene. Use Transition to take it.");
-
-        connect(back, &QPushButton::clicked, this, [this] {
-            if (mix) {
-                mix->leave();
-                draw();
-            }
-        });
-    }
+    returnScene->setVisible(enabled && r.program >= 0 && mix->canReturn());
+    arrangeFooter();
     auto *preview = bus(s, r.preview), *program = bus(s, r.program);
     const auto &draft = s.fresh ? s.program : s.preview;
     auto *body = rows->parentWidget();
@@ -610,6 +696,13 @@ void Surface::draw() {
         group->setSpacing(2);
         group->addLayout(line);
         rows->addLayout(group);
+        if (row) {
+            auto *separator = new QFrame;
+            separator->setFrameShape(QFrame::HLine);
+            separator->setFixedHeight(1);
+            separator->setForegroundRole(QPalette::Mid);
+            group->insertWidget(0, separator);
+        }
         auto *toggle = new QToolButton;
         toggle->setObjectName("disclosure" + QString::number(row));
         toggle->setAutoRaise(true);
@@ -617,6 +710,17 @@ void Surface::draw() {
         toggle->setFixedSize(22, 24);
         toggle->setAccessibleName((l.collapsed ? "Expand " : "Collapse ") + l.name);
         toggle->setToolTip(toggle->accessibleName());
+        auto *grip = new Grip;
+        grip->setFixedWidth(18);
+        grip->setAccessibleName(l.name);
+        grip->setToolTip(l.name + (l.independent ? " · Held across layouts" : " · Included in layouts"));
+        grip->setObjectName("layerGrip" + QString::number(row));
+        grip->setProperty("plateLayerId", id);
+        if (order) {
+            grip->setToolTip(grip->toolTip() + " · Drag to reorder layers");
+            order->add(grip);
+        }
+        line->addWidget(grip);
         line->addWidget(toggle);
         connect(toggle, &QToolButton::clicked, this, [this, id] {
             if (!mix)
@@ -629,87 +733,66 @@ void Surface::draw() {
             draw();
             obs_frontend_save();
         });
-        auto *eye = new QCheckBox;
-        eye->setProperty("visibilityCheckBox", true); // OBS 30
-        eye->setProperty("class", "checkbox-icon indicator-visibility");
-        eye->setObjectName("visibility" + QString::number(row));
-        eye->setAccessibleName(cue.visible ? "Hide " + l.name + " in Preview"
-                                           : "Show " + l.name + " in Preview");
-        eye->setToolTip(eye->accessibleName());
-        eye->setChecked(cue.visible);
-        if (l.choices.isEmpty()) {
-            eye->hide();
-            toggle->hide();
+        QBoxLayout *tools = line;
+        if (!l.collapsed) {
+            tools = new QVBoxLayout;
+            tools->setAlignment(Qt::AlignVCenter);
+            tools->setSpacing(3);
+            line->addLayout(tools);
         }
-        line->addWidget(eye);
-        connect(eye, &QCheckBox::clicked, this, [=](bool show) {
-            editLayer(id, [&](Layer &layer, Cue &next) {
-                if (next.choice.isEmpty() && !layer.choices.isEmpty())
-                    next.choice = layer.choices.first().id;
-                next.visible = show;
-            });
-        });
-        auto *name = new QLabel;
-        name->setTextFormat(Qt::PlainText);
-        name->setText(name->fontMetrics().elidedText(l.name, Qt::ElideRight, 86));
-        name->setFixedWidth(88);
-        name->setToolTip(l.name + (l.independent ? " · Held across layouts" : " · Included in layouts"));
-        name->setObjectName("layerName" + QString::number(row));
-        name->setProperty("plateLayerId", id);
-        if (order) {
-            name->setToolTip(name->toolTip() + " · Drag to reorder layers");
-            order->add(name);
-        }
-        line->addWidget(name);
         auto *options = optionsButton(l.name);
         options->setObjectName("layer" + QString::number(row));
-        line->addWidget(options);
+        tools->addWidget(options);
         connect(options, &QPushButton::clicked, this,
                 [=] { layerMenu(id, options->mapToGlobal(options->rect().bottomLeft())); });
         auto *add = new QPushButton;
-        if (l.choices.isEmpty()) {
+        const bool empty = !l.collapsed && l.choices.isEmpty();
+        if (empty) {
             add->setText("Add Source");
         } else {
-            add->setProperty("themeID", "addIconSmall"); // OBS 30
+            add->setProperty("themeID", "addIconSmall");
             add->setProperty("class", "icon-plus");
             add->setFixedWidth(28);
+            tools->addWidget(add);
         }
         add->setObjectName("addSource" + QString::number(row));
         add->setAccessibleName("Add Source to " + l.name);
         add->setToolTip(add->accessibleName());
-        line->addWidget(add);
         connect(add, &QPushButton::clicked, this,
                 [=] { sourceMenu(id, add->mapToGlobal(add->rect().bottomLeft())); });
+        const auto next = preview ? preview->value(id) : cue;
+        const auto live = program ? program->value(id) : Cue{};
+        const auto staged = next.visible ? next.choice : QString{};
+        const auto onAir = live.visible ? live.choice : QString{};
         if (l.collapsed) {
-            const auto next = preview ? preview->value(id) : cue;
-            const auto live = program ? program->value(id) : Cue{};
-            const auto onAir = live.visible ? live.choice : QString{};
             auto summary = [&](const QString &key) {
                 auto *choice = l.find(key);
-                if (!choice)
-                    return;
-                auto *label = new Tally<QLabel>(choice->name, preview && next.visible && key == next.choice,
-                                                key == onAir);
+                auto name = choice ? choice->name : QString("Clear");
+                auto *label = new Tally<QLabel>(name, preview && key == staged, program && key == onAir);
                 label->setObjectName("summary" + QString::number(row));
                 label->setTextFormat(Qt::PlainText);
-                label->setText(label->fontMetrics().elidedText(choice->name, Qt::ElideRight, 104));
+                label->setText(label->fontMetrics().elidedText(name, Qt::ElideRight, 104));
                 label->setAlignment(Qt::AlignCenter);
                 label->setMinimumHeight(label->fontMetrics().height() + 8);
                 label->setFixedWidth(label->fontMetrics().horizontalAdvance(label->text()) + 20);
                 line->addWidget(label);
             };
-            summary(next.choice);
-            if (!onAir.isEmpty() && onAir != next.choice)
+            summary(staged);
+            if (program && onAir != staged)
                 summary(onAir);
             line->addStretch();
             continue;
         }
-        if (narrow && !l.choices.isEmpty()) {
-            line->addStretch();
-            line = new QHBoxLayout;
-            line->setSpacing(4);
-            group->addLayout(line);
-        }
+        auto *clear = new Tally<QToolButton>("Clear " + l.name, preview && staged.isEmpty(),
+                                             program && onAir.isEmpty(), true);
+        clear->setObjectName("clearLayer" + QString::number(row));
+        auto *icon = tileFace(clear, "Clear", s.thumbnailScale);
+        icon->setPixmap(clearIcon(icon->size()));
+        line->addWidget(clear);
+        if (empty)
+            line->addWidget(add);
+        connect(clear, &QToolButton::clicked, this,
+                [this, id] { editLayer(id, [](Layer &, Cue &next) { next.visible = false; }); });
         Reorder *shots = nullptr;
         if (enabled && l.choices.size() > 1)
             shots =
@@ -717,13 +800,8 @@ void Surface::draw() {
                             [this, id, bank = r.preview](int from, int to) { reorder(bank, id, from, to); });
         for (const auto &choice : l.choices) {
             const auto key = choice.source.isEmpty() ? choice.asset() : choice.source;
-            auto selected = [&](const Bus *m) {
-                if (!m)
-                    return false;
-                auto c = m->value(id);
-                return c.visible && c.choice == choice.id;
-            };
-            auto *btn = new Tally<QToolButton>(choice.name, selected(preview), selected(program));
+            auto *btn = new Tally<QToolButton>(choice.name, preview && staged == choice.id,
+                                               program && onAir == choice.id);
             btn->setObjectName(QString("shot%1_%2").arg(row).arg(choice.id));
 
             if (auto src = mix->choices().value(choice.id)) {
@@ -742,18 +820,7 @@ void Surface::draw() {
                 shots->add(btn);
             }
             btn->setToolTip(btn->toolTip() + " · Right-click for tile options");
-            btn->setAutoRaise(true);
-            auto *body = new QVBoxLayout(btn);
-            body->setContentsMargins(5, 4, 5, 4);
-            body->setSpacing(2);
-            auto *picture = new QLabel;
-            picture->setObjectName("canvas");
-            picture->setFixedSize(16 * s.thumbnailScale, 9 * s.thumbnailScale);
-            picture->setAlignment(Qt::AlignCenter);
-            body->addWidget(picture);
-            picture->setAttribute(Qt::WA_TransparentForMouseEvents);
-            caption(body, choice.name, picture->width())->setAlignment(Qt::AlignCenter);
-            btn->setFixedSize(body->sizeHint());
+            auto *picture = tileFace(btn, choice.name, s.thumbnailScale);
             thumbnails.append({key, choice.id, picture});
             updatePicture(thumbnails.last());
             line->addWidget(btn);
@@ -782,27 +849,31 @@ void Surface::draw() {
     }
     if (monitor)
         monitor->update(*mix);
+    auto *grid = s.presets.isEmpty() ? nullptr : new LayoutGrid;
+    if (grid)
+        list->addWidget(grid);
     for (int i = 0; i < s.presets.size(); ++i) {
         auto &preset = s.presets.at(i);
         const auto active = s.included(preset.layout);
         auto *btn = new Tally<QPushButton>(preset.name, preview && s.matches(preset.layout, *preview),
                                            program && s.matches(preset.layout, *program));
-        btn->setMinimumHeight(49);
         auto *body = new QHBoxLayout(btn);
         body->setContentsMargins(12, 3, 5, 3);
         btn->setObjectName("layout" + QString::number(i));
         btn->setEnabled(enabled && !active.isEmpty());
-        caption(body, preset.name, 164)->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        body->addWidget(new LayoutName(preset.name), 1);
         auto *options = optionsButton(preset.name);
         if (active.isEmpty()) {
             // A layout may outlive its last layer. Keep management accessible.
-            auto *row = new QHBoxLayout;
+            auto *cell = new QWidget;
+            auto *row = new QHBoxLayout(cell);
+            row->setContentsMargins(0, 0, 0, 0);
             row->addWidget(btn, 1);
             row->addWidget(options);
             options->setEnabled(enabled);
-            list->addLayout(row);
+            grid->add(cell);
         } else {
-            list->addWidget(btn);
+            grid->add(btn);
             body->addWidget(options);
         }
         connect(options, &QPushButton::clicked, this,
@@ -814,10 +885,6 @@ void Surface::draw() {
         btn->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(btn, &QWidget::customContextMenuRequested, this,
                 [=](QPoint pt) { presetMenu(i, btn->mapToGlobal(pt)); });
-    }
-    if (back) {
-        list->addStretch();
-        list->addWidget(back);
     }
     layouts.scroll->setWidget(list->parentWidget());
     // Keep the normal paint, focus and geometry during a Take. Suppress
@@ -962,6 +1029,7 @@ void Surface::layerMenu(QString id, QPoint point) {
     auto *m = new QMenu(layers.root);
     m->setAttribute(Qt::WA_DeleteOnClose);
     editor = m;
+    m->addSection(s.layers.at(i).name);
     auto *include = menuAction(m, "include", "Hold Across Layouts", [=] {
         editLayer(id, [](Layer &l, Cue &) { l.independent = !l.independent; });
     });

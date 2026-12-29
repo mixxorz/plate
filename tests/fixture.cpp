@@ -27,6 +27,7 @@
 #include <QSlider>
 #include <QSpinBox>
 #include <QStyle>
+#include <QStyleOptionSlider>
 #include <QThread>
 #include <QTimer>
 #include <QToolButton>
@@ -653,7 +654,7 @@ void dragLayer() {
     require(tile(1, "Maya Chen")->toolTip().contains("Used in Preview") &&
                 tile(1, "Jonas Ellis")->x() > tile(1, "Maya Chen")->x(),
             "cross-row drag cancelled");
-    beginDrag(widget<QLabel>("layerName2"), widget<QLabel>("layerName3"), QPoint(0, 16));
+    beginDrag(widget<QLabel>("layerGrip2"), widget<QLabel>("layerGrip3"), QPoint(0, 16));
     QTimer::singleShot(300, [] {
         require(widget<QWidget>("plateDropIndicator")->height() <= 4, "layer insertion mark");
         screenshot("Plate-Drag-Layer");
@@ -817,12 +818,17 @@ void fade() {
 void resizeShots(bool large) {
     auto *slider = widget<QSlider>("thumbnailSize");
 #ifdef __linux__
-    int length = slider->style()->pixelMetric(QStyle::PM_SliderLength, nullptr, slider);
-    int x = QStyle::sliderPositionFromValue(slider->minimum(), slider->maximum(), slider->value(),
-                                            slider->width() - length) +
-            length / 2;
-    QPoint edge(large ? slider->width() - 1 : 0, slider->height() / 2);
-    pointerEvent(QEvent::MouseButtonPress, slider->mapToGlobal(QPoint(x, edge.y())));
+    QStyleOptionSlider option;
+    option.initFrom(slider);
+    option.orientation = Qt::Horizontal;
+    option.state |= QStyle::State_Horizontal;
+    option.minimum = slider->minimum();
+    option.maximum = slider->maximum();
+    option.sliderValue = option.sliderPosition = slider->value();
+    const auto handle =
+        slider->style()->subControlRect(QStyle::CC_Slider, &option, QStyle::SC_SliderHandle, slider);
+    QPoint edge(large ? slider->width() - 1 : 0, handle.center().y());
+    pointerEvent(QEvent::MouseButtonPress, slider->mapToGlobal(handle.center()));
     for (int n = 0; n < 20 && !slider->isSliderDown(); ++n) {
         QThread::msleep(5);
         QApplication::processEvents();
@@ -908,6 +914,26 @@ void compactView() {
             "collapsed preview and program");
     QTimer::singleShot(1000, wideView);
 }
+#ifdef __linux__
+void gridView() {
+    auto *obs = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+    auto *first = widget<QPushButton>("layout0"), *second = widget<QPushButton>("layout1");
+    require(first->x() == second->x() && first->y() < second->y(), "narrow layouts stack");
+    obs->splitDockWidget(layouts, layers, Qt::Vertical);
+    obs->resizeDocks({layouts}, {755}, Qt::Horizontal);
+    obs->resizeDocks({layouts, layers}, {116, 392}, Qt::Vertical);
+    QTimer::singleShot(700, [obs] {
+        auto *first = widget<QPushButton>("layout0"), *last = widget<QPushButton>("layout3");
+        screenshot("Plate-Grid");
+        require(first->x() < last->x() && first->y() == last->y() && first->width() == last->width(),
+                "shallow layouts share one row");
+        obs->splitDockWidget(layouts, layers, Qt::Horizontal);
+        obs->resizeDocks({layouts, layers}, {196, 585}, Qt::Horizontal);
+        obs->resizeDocks({layers}, {420}, Qt::Vertical);
+        QTimer::singleShot(700, compactView);
+    });
+}
+#endif
 void continued() {
     require(frames > 3, "raw output");
     require(a.pixelColor(6, 6).green() < 165, "A camera pixel");
@@ -930,7 +956,11 @@ void continued() {
             QTimer::singleShot(600, [] {
                 screenshot("Plate-Off");
                 plateMode(true);
+#ifdef __linux__
+                QTimer::singleShot(1000, gridView);
+#else
                 QTimer::singleShot(1000, compactView);
+#endif
             });
         });
     });
@@ -973,7 +1003,7 @@ void compareEdit() {
         w->findChild<QDoubleSpinBox *>("rotation")->setValue(0);
         w->findChild<QSpinBox *>("cropRight")->setValue(0);
         w->close();
-        click("visibility0");
+        click("clearLayer0");
         click("layout4");
         tile(0, "Artwork")->click();
         auto *i = probeImage();
@@ -1074,11 +1104,11 @@ void arrange() {
     enter("source", "Main camera");
     enter("addLayer", "Slides");
     enter("source", "Presentation");
-    click("visibility0");
+    click("clearLayer0");
     enter("saveLayout", "Camera");
     tile(0, "Presentation")->click();
     enter("saveLayout", "Camera + slides");
-    click("visibility1");
+    click("clearLayer1");
     enter("saveLayout", "Slides");
     tile(1, "Main camera")->click();
     duplicate(1, "Split camera");
@@ -1134,7 +1164,7 @@ void dropStill() {
             require(tile(0, "slides.png")->toolTip().contains("Program") &&
                         sample("still-on-air").pixelColor(6, 6).green() > 190,
                     "dropped image on Program");
-            click("visibility0");
+            click("clearLayer0");
             click("layout0");
             require(widget<QPushButton>("addLayer")->isEnabled(), "can stage immediately after Fade");
             finish();
@@ -1399,7 +1429,7 @@ void audioStep(int step = 0) {
         enter("addLayer", "Base");
         require(!widget<QPushButton>("saveLayout")->isEnabled(), "empty layer cannot create a layout");
         enter("source", "Backdrop");
-        click("visibility0");
+        click("clearLayer0");
         enter("addLayer", "Video");
         enter("source", "Movie");
         enter("saveLayout", "Wide");
@@ -1433,7 +1463,7 @@ void audioStep(int step = 0) {
         break;
     }
     case 6:
-        click("visibility0");
+        click("clearLayer0");
         break;
     case 7: {
         plateMode(false);
@@ -1521,16 +1551,28 @@ void swapTake(int pass) {
             require(showing ? !swapped : swap, "Preview reversed or swapped unexpectedly");
             swapped = !showing;
             if (!transition()->isEnabled()) {
-                require(back && back->isVisible() && back->geometry() == rect,
+                require(back && back->isVisible() && (pass == 2 || back->geometry() == rect),
                         "controls stay put during Take");
                 require(button->accessibleName() == initial, "tally held during Take");
             }
         });
         timer->start(16);
         take(blue, 600);
+#ifdef __linux__
+        if (pass == 2)
+            QTimer::singleShot(120, [=] {
+                auto *obs = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+                obs->resizeDocks({layouts, layers}, {520, 250}, Qt::Horizontal);
+            });
+#endif
         QTimer::singleShot(1750, [=] {
             timer->stop();
             timer->deleteLater();
+#ifdef __linux__
+            if (pass == 2)
+                require(widget<QPushButton>("layout0")->x() < widget<QPushButton>("layout1")->x(),
+                        "relayout across a Fade");
+#endif
             auto *b = widget<QPushButton>(blue ? "layout1" : "layout0");
             require(b->accessibleName().contains("Matches Program") &&
                         b->accessibleName().contains("Matches Preview") != swap,
@@ -1557,6 +1599,8 @@ void swapTest() {
     QTimer::singleShot(900, [] {
         click("setup");
         enter("addLayer", "Color");
+        click("clearLayer0");
+        require(!widget<QPushButton>("saveLayout")->isEnabled(), "clear is not a source");
         for (auto name : {"Red", "Blue"}) {
             OBSDataAutoRelease settings = obs_data_create();
             obs_data_set_int(settings, "color", !qstrcmp(name, "Blue") ? 0xffff0000 : 0xff0000ff);
@@ -1567,6 +1611,13 @@ void swapTest() {
             enter("source", name);
             enter("saveLayout", name);
         }
+        click("clearLayer0");
+        enter("saveLayout", "Clear");
+        click("layout1");
+        click("layout2");
+        require(widget<QToolButton>("clearLayer0")->accessibleName().contains("Used in Preview") &&
+                    !tile(0, "Blue")->accessibleName().contains("Used in Preview"),
+                "clear preset recalled");
         click("layout0");
         take();
         QTimer::singleShot(1600, [] { swapTake(0); });

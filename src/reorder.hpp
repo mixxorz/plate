@@ -6,7 +6,7 @@
 #include <functional>
 
 namespace plate {
-// One ordered group per axis: the layer names, or the shots of a single layer.
+// One ordered group per axis: the layer grips, or the shots of a single layer.
 // Keep the gesture inside the dock so native buttons retain normal click,
 // keyboard and context menu behavior without starting a nested drag event loop.
 class Reorder final : public QObject {
