@@ -641,16 +641,17 @@ void Surface::reorder(int bank, int from, int row, int gap) {
 void Surface::removeTiles(QSet<QString> ids) {
     if (!mix || !mix->editable() || ids.isEmpty() || !unavailable.isEmpty())
         return;
-    message = mix->state.removalBlock(ids);
-    if (!message.isEmpty()) {
-        draw();
-        return;
-    }
     QString question = QString("Remove %1 selected tiles?").arg(ids.size());
     if (ids.size() == 1)
         for (const auto &l : mix->state.layers)
             if (const auto *tile = l.find(*ids.begin()))
                 question = "Remove tile “" + tile->name + "”?";
+    const auto &presets = mix->state.presets;
+    if (std::any_of(presets.begin(), presets.end(), [&](const Preset &p) {
+            return std::any_of(p.layout.begin(), p.layout.end(),
+                               [&](const QString &id) { return ids.contains(id); });
+        }))
+        question += " Saved layouts will clear the affected selections.";
     confirmRemoval(question + " This cannot be undone.", [this, ids](Stack &s) {
         // The native transition can finish while the confirmation is open.
         mix->error = s.removeTiles(ids);
@@ -677,13 +678,13 @@ void Surface::draw() {
         thumbnailSize->setAccessibleDescription(
             QString("%1 × %2 pixels").arg(16 * s.thumbnailScale).arg(9 * s.thumbnailScale));
     }
-    const int overlap = s.overlappingLane();
-    const bool hasLayers = overlap >= 0 || !s.memory().isEmpty();
+    const int blocked = s.unsavableLane();
+    const bool hasLayers = blocked >= 0 || !s.memory().isEmpty();
     const bool held = std::any_of(s.layers.begin(), s.layers.end(),
                                   [](const Layer &l) { return l.independent && !l.choices.isEmpty(); });
     thumbnailSize->setVisible(hasLayers || held);
     thumbnailLabel->setVisible(hasLayers || held);
-    layouts.add->setEnabled(enabled && hasLayers && overlap < 0);
+    layouts.add->setEnabled(enabled && hasLayers && blocked < 0);
     QString info = message;
     layers.status->setObjectName("plateStatus");
     layers.status->setTextFormat(Qt::PlainText);
@@ -717,9 +718,8 @@ void Surface::draw() {
     if (hint.isEmpty()) {
         if (!enabled)
             hint = "Start in Plate Layers.";
-        else if (overlap >= 0)
-            hint = QString("Layer %1 shows multiple tiles. Choose one or clear it before saving a layout.")
-                       .arg(overlap + 1);
+        else if (blocked >= 0)
+            hint = QString("Choose a tile or clear layer %1 before saving a layout.").arg(blocked + 1);
         else if (!hasLayers && !held)
             hint = "Add sources in Plate Layers, then save Preview as a layout.";
         else if (!hasLayers)
@@ -810,19 +810,21 @@ void Surface::draw() {
         line->addWidget(grip);
         const auto staged = visible(l, preview ? *preview : draft);
         const auto onAir = program ? visible(l, *program) : QStringList{};
+        auto summary = [&](const QString &key) {
+            auto *choice = l.find(key);
+            const auto name = choice          ? choice->name
+                              : key.isEmpty() ? QString("Clear")
+                                              : QString("Removed “%1”").arg(l.removed.value(key));
+            auto *label =
+                new Tally<QLabel>(name, preview && (key.isEmpty() ? staged.isEmpty() : staged.contains(key)),
+                                  program && (key.isEmpty() ? onAir.isEmpty() : onAir.contains(key)));
+            label->setObjectName("summary" + QString::number(row));
+            tileCaption(label, label, name, 104);
+            label->setMinimumHeight(label->fontMetrics().height() + 8);
+            label->setFixedWidth(label->fontMetrics().horizontalAdvance(label->text()) + 20);
+            line->addWidget(label, 0, Qt::AlignVCenter);
+        };
         if (l.collapsed) {
-            auto summary = [&](const QString &key) {
-                auto *choice = l.find(key);
-                auto name = choice ? choice->name : QString("Clear");
-                auto *label = new Tally<QLabel>(
-                    name, preview && (key.isEmpty() ? staged.isEmpty() : staged.contains(key)),
-                    program && (key.isEmpty() ? onAir.isEmpty() : onAir.contains(key)));
-                label->setObjectName("summary" + QString::number(row));
-                tileCaption(label, label, name, 104);
-                label->setMinimumHeight(label->fontMetrics().height() + 8);
-                label->setFixedWidth(label->fontMetrics().horizontalAdvance(label->text()) + 20);
-                line->addWidget(label);
-            };
             auto keys = staged;
             if (keys.isEmpty())
                 keys << QString{};
@@ -847,6 +849,9 @@ void Surface::draw() {
             anchor.clear();
             editLayer(id, [](Layer &l, Stack &s) { s.choose(l, {}); });
         });
+        for (const auto &key : l.removed.keys())
+            if (onAir.contains(key) || staged.contains(key))
+                summary(key);
         for (const auto &choice : l.choices) {
             const auto key = choice.source.isEmpty() ? choice.asset() : choice.source;
             auto *btn = new Tally<QToolButton>(choice.name, preview && staged.contains(choice.id),
@@ -1048,12 +1053,7 @@ void Surface::tileMenu(QString id, QPoint point, QString choice) {
         const auto ids = selection.contains(choice) ? selection : QSet<QString>{choice};
         const auto label =
             ids.size() == 1 ? QString("Remove Tile…") : QString("Remove %1 Tiles…").arg(ids.size());
-        auto *remove = menuAction(m, "removeChoice", label, [this, ids] { removeTiles(ids); });
-        const auto block = s.removalBlock(ids);
-        if (!block.isEmpty()) {
-            remove->setEnabled(false);
-            remove->setToolTip(block);
-        }
+        menuAction(m, "removeChoice", label, [this, ids] { removeTiles(ids); });
     }
     m->popup(point);
 }

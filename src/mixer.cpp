@@ -348,8 +348,23 @@ void Mixer::write(int index, const Bus &layout, const QStringList &order) {
         int row = state.order().indexOf(*it);
         if (row < 0)
             continue;
-        const auto &l = state.layers.at(row);
-        for (const auto &c : l.choices) {
+        auto &l = state.layers[row];
+        // A native swap can bring back an item deleted while live. Leave
+        // its native stacking slot alone until this lane is cued again.
+        l.removed.removeIf([&](QMap<QString, QString>::iterator it) {
+            const auto &id = it.key();
+            const auto cue = layout.value(slot(id));
+            if (!cue.visible)
+                return !state.program.value(slot(id)).visible;
+            if (auto item = existing.take(id)) {
+                if (!(capture(item) == cue.frame))
+                    apply(item, cue.frame);
+                if (!obs_sceneitem_visible(item))
+                    obs_sceneitem_set_visible(item, true);
+            }
+            return false;
+        });
+        for (const auto &c : std::as_const(l.choices)) {
             const bool pinned = layout.contains(slot(c.id));
             const auto cue = layout.value(pinned ? slot(c.id) : l.id);
             auto source = visuals.value(c.id);
@@ -413,8 +428,14 @@ void Mixer::mirrorNative(int bank, obs_source_t *out, bool missingOnly) {
         auto id = itemId(src);
         if (id.isEmpty() || order.contains(id))
             return;
+        // If swap was switched off while Preview still held a removed
+        // item, the editable copy needs that same input and private ID.
+        const bool managed = !key(src).isEmpty();
+        const bool retained = managed && !visuals.contains(id) && state.program.value(slot(id)).visible;
+        if (managed && !retained && !existing.contains(id))
+            continue;
         order << id;
-        if (!key(src).isEmpty())
+        if (managed && (!retained || missingOnly))
             continue;
         auto dst = existing.value(id);
         if (dst && missingOnly)
@@ -424,6 +445,10 @@ void Mixer::mirrorNative(int bank, obs_source_t *out, bool missingOnly) {
         if (!dst) {
             error = "Cannot carry an OBS item forward. Check Preview.";
             return;
+        }
+        if (retained) {
+            OBSDataAutoRelease data = obs_sceneitem_get_private_settings(dst);
+            obs_data_set_string(data, "plate_choice", id.toUtf8());
         }
         if (missingOnly)
             obs_sceneitem_set_order_position(dst, obs_sceneitem_get_order_position(src));
@@ -455,9 +480,12 @@ bool Mixer::read(obs_source_t *s, Bus &layout, bool draft) {
     QString problem;
     QStringList visibleItems;
     QMap<QString, QString> owners;
-    for (const auto &layer : state.layers)
+    for (const auto &layer : state.layers) {
         for (const auto &c : layer.choices)
             owners[c.id] = layer.id;
+        for (const auto &id : layer.removed.keys())
+            owners[id] = layer.id;
+    }
     for (auto &i : items(s)) {
         auto id = key(i);
         auto *src = obs_sceneitem_get_source(i);
@@ -499,6 +527,11 @@ bool Mixer::read(obs_source_t *s, Bus &layout, bool draft) {
     layout.clear();
     for (auto &l : state.layers) {
         int count = 0;
+        for (const auto &id : l.removed.keys())
+            if (visibleItems.contains(id)) {
+                layout[slot(id)] = {id, true, capture(byId.value(id))};
+                ++count;
+            }
         for (const auto &c : std::as_const(l.choices))
             count += visibleItems.contains(c.id);
         for (auto &c : l.choices) {

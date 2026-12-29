@@ -182,11 +182,17 @@ def check(root, cmd, cwd, env, data):
         source, = [s for s in saved["sources"] if s["name"] == name]
         for scene in [s for s in saved["sources"] if s["name"] in ("Plate A", "Plate B")]:
             refs = [i for i in scene["settings"]["items"] if i["name"] == name]
-            assert len(refs) == 2 and all(i["source_uuid"] == source["uuid"] for i in refs)
+            assert len(refs) == (1 if name == "Movie" else 2)
+            assert all(i["source_uuid"] == source["uuid"] for i in refs)
 
     for flag in ("off", "on"):
         write_profile(root, swap=flag == "on")
         run_obs(root, cmd, cwd, dict(env, PLATE_SWAP=flag), data, f"swap-{flag}")
+        saved = json.loads((root / "basic/scenes/Rehearsal.json").read_text())
+        assert not any(s["name"] == "Red" for s in saved["sources"])
+        stack = json.loads(saved["modules"]["plate"])
+        assert all(not layer.get("removed") for layer in stack["layers"])
+        assert list(stack["presets"][-1]["layout"].values()) == [""]
 
 
 if __name__ == "__main__":

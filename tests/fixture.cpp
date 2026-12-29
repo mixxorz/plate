@@ -671,6 +671,17 @@ void verifyOrder() {
         });
     });
 }
+void marquee(int row, QWidget *first) {
+    auto *tail = widget<QWidget>("sourceTail" + QString::number(row));
+    auto *area = layers->findChild<QWidget *>("plate-layers")->findChild<QScrollArea *>();
+    auto start = QPoint(6, 6);
+    area->ensureVisible(tail->x() + 6, tail->y() + 6, 10, 10);
+    pressed = tail;
+    dropPoint = first->mapToGlobal(first->rect().center());
+    pointerEvent(QEvent::MouseButtonPress, tail->mapToGlobal(start));
+    pointerEvent(QEvent::MouseMove, dropPoint);
+    releaseDrag();
+}
 void editTiles() {
     auto selected = [](QToolButton *tile) { return tile->accessibleDescription().startsWith("Selected."); };
     auto key = [](int code) {
@@ -701,15 +712,8 @@ void editTiles() {
     require(!selected(first) && selected(last), "toggle one tile");
     key(Qt::Key_Escape);
     require(!selected(last) && !selected(tile(0, "Field")), "escape deselects");
-    auto *tail = widget<QWidget>("sourceTail0");
+    marquee(0, first);
     auto *area = layers->findChild<QWidget *>("plate-layers")->findChild<QScrollArea *>();
-    auto start = QPoint(6, 6);
-    area->ensureVisible(tail->x() + 6, tail->y() + 6, 10, 10);
-    pressed = tail;
-    dropPoint = first->mapToGlobal(first->rect().center());
-    pointerEvent(QEvent::MouseButtonPress, tail->mapToGlobal(start));
-    pointerEvent(QEvent::MouseMove, dropPoint);
-    releaseDrag();
     require(selected(first) && selected(last) && !selected(tile(0, "Field")) &&
                 tile(0, "Field")->accessibleName().contains("Used in Preview"),
             "marquee preserves preview");
@@ -1552,10 +1556,33 @@ void audioStep(int step = 0) {
     case 1:
         require(!nativeBlocks, "no Preview audio");
         break;
-    case 2:
-        require(sample("movie-wide").pixelColor(45, 90).red() > 5, "wide movie on Program");
-        click("layout1");
-        break;
+    case 2: {
+        const auto wide = sample("movie-wide");
+        require(wide.pixelColor(45, 90).red() > 5, "wide movie on Program");
+        {
+            std::lock_guard guard(frameLock);
+            reference = wide;
+        }
+        action(0, "removeChoice");
+        dialog<QMessageBox>()->button(QMessageBox::Yes)->click();
+        require(widget<QToolButton>("clearLayer0")->accessibleName().contains("Used in Preview"),
+                "removed movie absent in Preview");
+        rightPeak = 0;
+        prior = sound;
+        QTimer::singleShot(550, [] {
+            require(std::abs(rightPeak - .0625f) < .002f && sound > prior + 5 && !doubled,
+                    "movie audio and house continue after removing the on-air tile");
+            click("layout1");
+            {
+                std::lock_guard guard(frameLock);
+                require(!mismatch, "movie frames unchanged through deletion and recall");
+                reference = {};
+            }
+            take(true, 250);
+            QTimer::singleShot(1900, [] { audioStep(3); });
+        });
+        return;
+    }
     case 3:
         require(sample("movie-inset").pixelColor(45, 90).red() < 5, "inset movie on Program");
         enter("source", "Capture");
@@ -1588,9 +1615,14 @@ void audioStep(int step = 0) {
         plateMode(true);
         break;
     }
-    case 8:
+    case 8: {
+        OBSSourceAutoRelease inputs = obs_get_source_by_name("Inputs");
+        auto *movie = obs_scene_find_source(obs_scene_from_source(inputs), "Movie");
+        require(movie && obs_sceneitem_visible(movie), "other scene still references the movie");
+        inputs = nullptr;
         finish();
         return;
+    }
     }
     rightPeak = 0;
     if (step)
@@ -1647,6 +1679,95 @@ void stockPreview(int pass = 0, QStringList samples = {}) {
     }
     QTimer::singleShot(900, [=] { stockPreview(pass + 1, samples); });
 }
+// The last reusable tile is gone. Its lane still owns Clear and its
+// returned picture, and adding the same input is a new choice.
+void deleteLast(bool swap, QString margin) {
+    click("layout3");
+    action(0, "include");
+    enter("saveLayout", "Blue only");
+    auto old = tile(1, "Blue")->objectName();
+    action(1, "removeChoice");
+    dialog<QMessageBox>()->button(QMessageBox::Yes)->click();
+    auto preset = [] { return widget<QPushButton>("layout6")->accessibleName(); };
+    require(preset().contains("Matches Preview") && !preset().contains("Matches Program"),
+            "empty catalog still live");
+    take();
+    QTimer::singleShot(1500, [=] {
+        action(1, "collapse");
+        if (swap)
+            require(widget<QLabel>("summary1")->accessibleName().startsWith("Removed") &&
+                        widget<QLabel>("summary1")->accessibleName().contains("Used in Preview"),
+                    "collapsed snapshot");
+        action(1, "collapse");
+        require(widget<QToolButton>("clearLayer1")->accessibleName().contains("Used in Preview") != swap &&
+                    preset().contains("Matches Preview") != swap,
+                "empty lane tally");
+        click("layout6");
+        require(widget<QToolButton>("clearLayer1")->accessibleName().contains("Used in Preview"),
+                "recall clears returned source");
+        enter("source", "Blue", 1);
+        auto *fresh = tile(1, "Blue");
+        require(fresh->objectName() != old && !fresh->accessibleName().contains("Program") &&
+                    !preset().contains("Matches Preview"),
+                "new tile does not inherit deleted identity");
+        click("layout6");
+        require(widget<QToolButton>("clearLayer1")->accessibleName().contains("Used in Preview"),
+                "old layout still clears");
+        QTimer::singleShot(400, [=] {
+            obs_remove_raw_video_callback(video, nullptr);
+            blog(LOG_INFO,
+                 "[rehearsal] PASS swap=%d Fade/Cut/Fade, live move, delete and take-back. Clear margin "
+                 "(theme/pixel) %s",
+                 swap, qPrintable(margin));
+            window->close();
+        });
+    });
+}
+// Delete the moved on-air tile and an inactive framing of the same source.
+// A native swap must retain even the item between overlapping layers.
+void deletePair(bool swap, QImage live, QString margin) {
+    tile(1, "Red")->click();
+    enter("saveLayout", "Red moved");
+    duplicate(1, "Red copy");
+    enter("saveLayout", "Red copy");
+    tile(1, "Red")->click();
+    marquee(1, tile(1, "Red"));
+    action(1, "removeChoice");
+    auto *box = dialog<QMessageBox>();
+    require(box->text().contains("2 selected tiles"), "batch deletion on air");
+    box->button(QMessageBox::Yes)->click();
+    auto clear = [] { return widget<QToolButton>("clearLayer1")->accessibleName(); };
+    require(clear().contains("Used in Preview") && !clear().contains("Program"), "no false clear tally");
+    for (auto id : {"layout4", "layout5"}) {
+        click("layout3");
+        click(id);
+        require(clear().contains("Used in Preview") &&
+                    !widget<QPushButton>(id)->accessibleName().contains("Program"),
+                "deleted selection recalls an explicit clear");
+    }
+    click("layout3");
+    QTimer::singleShot(600, [=] {
+        require(sample("delete-live") == live, "deletion leaves the on-air composition alone");
+        take(true, 350);
+        QTimer::singleShot(1550, [=] {
+            auto next = sample("delete-next");
+            require(next.pixelColor(280, 90).blue() > 235 &&
+                        widget<QPushButton>("saveLayout")->isEnabled() != swap,
+                    "only blue taken, swapped snapshot is not a layout");
+            click("clearLayer0");
+            if (swap)
+                require(widget<QLabel>("summary1")->accessibleName().contains("Used in Preview"),
+                        "unrelated edit keeps returned item");
+            take();
+            QTimer::singleShot(1500, [=] {
+                require(sample("delete-back") == (swap ? live : next), "exact take-back after deletion");
+                click("layout3");
+                take();
+                QTimer::singleShot(1450, [=] { deleteLast(swap, margin); });
+            });
+        });
+    });
+}
 void movePair(bool swap, QString margin) {
     QTimer::singleShot(1500, [=] {
         const auto pair = sample("pair");
@@ -1679,12 +1800,7 @@ void movePair(bool swap, QString margin) {
                             !widget<QToolButton>(id)->accessibleName().contains("Used in Preview") &&
                             widget<QPushButton>("saveLayout")->isEnabled(),
                         "destination kept in layout");
-                obs_remove_raw_video_callback(video, nullptr);
-                blog(LOG_INFO,
-                     "[rehearsal] PASS swap=%d Fade/Cut/Fade, live move and take-back. Clear margin "
-                     "(theme/pixel) %s",
-                     swap, qPrintable(margin));
-                window->close();
+                deletePair(swap, swap ? pair : single, margin);
             });
         });
     });

@@ -27,7 +27,9 @@ Drag a selected tile to move the group in reading order. Program stays unchanged
 - Each layout keeps its existing destination choice. If that lane has no saved choice, the first arriving saved choice follows the move. The destination’s Hold setting applies on recall.
 - A native swap or a visibility edit in OBS can show multiple tiles in one lane. Plate keeps the exact picture until you choose a tile, clear that lane or recall a layout that sets it. Other lanes still work. A layout can only save one choice per participating lane. Resolve the overlap or hold the lane before saving or updating.
 
-Delete or Backspace in Layers asks once to remove the selection. If any tile is live or used by a layout, the entire group stays in place.
+Delete or Backspace in Layers asks once to remove the selection. Plate removes the tiles from Preview and clears their selections in saved layouts. Other uses of the same OBS input stay intact. Program keeps its picture and audio until you transition.
+
+A **Removed** label shows where a deleted tile is still on air or has returned to Preview after a swap. You can take that picture back. Choose another tile, click **Clear** or recall a layout that includes that layer to replace it in Preview. Removing an entire layer still requires taking it off Program first.
 
 Green outlines mean Preview only. Red means Program, including a shot used on both sides. A tile shows its own staged framing on the whole canvas. A camera can be full-screen on Program and cropped in Preview. Hover over a clipped tile label to see its full name. Inspect the OBS monitors before transitioning.
 

@@ -56,28 +56,35 @@ QStringList visible(const Layer &l, const Bus &bus) {
     for (const auto &tile : l.choices)
         if (bus.value(slot(tile.id)).visible)
             ids << tile.id;
+    for (const auto &id : l.removed.keys())
+        if (bus.value(slot(id)).visible)
+            ids << id;
     return ids;
 }
 void Stack::choose(const Layer &l, Cue cue) {
     for (const auto &tile : l.choices)
         preview.remove(slot(tile.id));
+    for (const auto &id : l.removed.keys())
+        preview.remove(slot(id));
     preview[l.id] = cue;
 }
-int Stack::overlappingLane() const {
-    for (int i = 0; i < layers.size(); ++i)
-        if (!layers[i].independent && visible(layers[i], preview).size() > 1)
+int Stack::unsavableLane() const {
+    for (int i = 0; i < layers.size(); ++i) {
+        const auto &l = layers.at(i);
+        if (l.independent)
+            continue;
+        const auto ids = visible(l, preview);
+        if (ids.size() > 1 || l.removed.contains(ids.value(0)))
             return i;
+    }
     return -1;
 }
 Layout Stack::memory() const {
     Layout m;
-    for (const auto &l : layers)
-        if (!l.independent && !l.choices.isEmpty()) {
-            auto ids = visible(l, preview);
-            if (ids.size() > 1)
-                return {};
-            m[l.id] = ids.value(0);
-        }
+    if (unsavableLane() < 0)
+        for (const auto &l : layers)
+            if (!l.independent && !l.choices.isEmpty())
+                m[l.id] = visible(l, preview).value(0);
     return m;
 }
 Layout Stack::included(const Layout &saved) const {
@@ -177,32 +184,34 @@ QString Stack::moveTiles(const QSet<QString> &ids, int row, int gap) {
     }
     return {};
 }
-QString Stack::removalBlock(const QSet<QString> &ids) const {
-    for (const auto &cue : program)
-        if (cue.visible && ids.contains(cue.choice))
-            return "Take the selected tiles off Program first.";
-    for (const auto &preset : presets)
-        for (const auto &id : preset.layout)
-            if (ids.contains(id))
-                return "Update or remove layout “" + preset.name + "” first.";
+QString Stack::removeTiles(const QSet<QString> &ids) {
     int found = 0;
-    for (const auto &l : layers)
+    for (const auto &l : std::as_const(layers))
         for (const auto &c : l.choices)
             found += ids.contains(c.id);
-    return found == ids.size() ? QString{} : "Selection changed. Select the tiles again.";
-}
-QString Stack::removeTiles(const QSet<QString> &ids) {
-    auto reason = removalBlock(ids);
-    if (!reason.isEmpty())
-        return reason;
-    for (const auto &id : ids)
-        preview.remove(slot(id));
+    if (found != ids.size())
+        return "Selection changed. Select the tiles again.";
+
     for (auto &l : layers) {
+        for (const auto &c : std::as_const(l.choices)) {
+            if (!ids.contains(c.id))
+                continue;
+            preview.remove(slot(c.id));
+            if (preview.value(l.id).choice == c.id)
+                preview.remove(l.id);
+            // Keep the old native item in its own slot, just like a live
+            // cross-lane move. No reusable choice or source copy is needed.
+            if (program.value(l.id).choice == c.id)
+                program[slot(c.id)] = program.take(l.id);
+            if (program.value(slot(c.id)).visible)
+                l.removed[c.id] = c.name;
+        }
         l.choices.removeIf([&](const Choice &c) { return ids.contains(c.id); });
-        for (auto *bus : {&preview, &program})
-            if (ids.contains(bus->value(l.id).choice))
-                bus->remove(l.id);
     }
+    for (auto &preset : presets)
+        for (auto &id : preset.layout)
+            if (ids.contains(id))
+                id.clear(); // An omitted lane would leave the wrong picture up.
     return {};
 }
 void Stack::erase(const QString &id) {
@@ -210,8 +219,7 @@ void Stack::erase(const QString &id) {
         if (l.id == id) {
             if (!visible(l, program).isEmpty())
                 return;
-            for (const auto &tile : l.choices)
-                preview.remove(slot(tile.id));
+            choose(l, {});
         }
     layers.removeIf([&](auto &l) { return id == l.id; });
     for (auto &p : presets)
@@ -301,8 +309,15 @@ QByteArray Stack::save() const {
                                        {"pending", c.pending},
                                        {"mediaAudio", c.nativeAudio},
                                        {"frame", c.frame.encode()}});
-        rows.append(QJsonObject{
-            {"id", l.id}, {"choices", choices}, {"independent", l.independent}, {"collapsed", l.collapsed}});
+        QJsonObject row{
+            {"id", l.id}, {"choices", choices}, {"independent", l.independent}, {"collapsed", l.collapsed}};
+        if (!l.removed.isEmpty()) {
+            QJsonObject labels;
+            for (auto it = l.removed.cbegin(); it != l.removed.cend(); ++it)
+                labels[it.key()] = it.value();
+            row["removed"] = labels;
+        }
+        rows.append(row);
     }
     for (const auto &p : presets) {
         QJsonObject ids;
@@ -363,6 +378,14 @@ bool Stack::load(const QByteArray &data, QSize size) {
             ch.pending = c["pending"].toBool();
             ch.nativeAudio = c["mediaAudio"].toBool();
             l.choices << ch;
+        }
+        const auto labels = o["removed"].toObject();
+        for (auto it = labels.begin(); it != labels.end(); ++it) {
+            auto id = it.key();
+            if (QUuid(id).isNull() || tileIds.contains(id))
+                return false;
+            tileIds.insert(id);
+            l.removed[id] = it.value().toString();
         }
         s.layers << l;
     }

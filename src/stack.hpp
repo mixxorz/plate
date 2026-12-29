@@ -40,6 +40,8 @@ struct Layer {
     // Keep the persisted flag in its original sense. New layers participate in layouts.
     bool independent = false;
     bool collapsed = false;
+    // Native scene items may outlive the tile on a bus. Keep just the tally labels.
+    QMap<QString, QString> removed; // tile ID to caption
     const Choice *find(const QString &key) const;
 };
 struct Cue {
@@ -78,13 +80,12 @@ struct Stack {
     void reset();
     void restoreOrder(const QStringList &);
     void choose(const Layer &, Cue);
-    int overlappingLane() const;
+    int unsavableLane() const;
     Layout memory() const;
     bool matches(const Layout &, const Bus &) const;
     Layout included(const Layout &) const;
     void recall(const Layout &);
     QString moveTiles(const QSet<QString> &, int row, int gap);
-    QString removalBlock(const QSet<QString> &) const;
     QString removeTiles(const QSet<QString> &);
     void erase(const QString &layer);
     QByteArray save() const;
