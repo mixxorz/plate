@@ -155,20 +155,15 @@ class GroupStrip final : public QWidget {
     QList<QWidget *> children;
     int closed, open;
     void paintEvent(QPaintEvent *) override {
+        if (!arrow->isChecked() && motion.state() != QAbstractAnimation::Running)
+            return;
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
         auto color = palette().color(QPalette::Text);
         color.setAlpha(26);
         p.setPen(Qt::NoPen);
         p.setBrush(color);
-        if (arrow->isChecked() || motion.state() == QAbstractAnimation::Running)
-            p.drawRoundedRect(rect(), 5, 5);
-        else {
-            color.setAlpha(86);
-            p.setBrush(color);
-            for (int i = 1; i <= 2; ++i)
-                p.drawRoundedRect(arrow->x() - 9 + i * 3, 4 * i, 2, height() - 8 * i, 1, 1);
-        }
+        p.drawRoundedRect(rect(), 5, 5);
     }
     void showMembers(bool on) {
         for (auto *w : children)
@@ -181,10 +176,17 @@ class GroupStrip final : public QWidget {
         : children(members) {
         head->setParent(this);
         head->move(3, 2);
-        arrow = new Disclosure(this);
+        // One native button owns the full card, including the tally. Reserve
+        // space for the disclosure without resizing the canvas or its label.
+        constexpr int gutter = 20;
+        auto margins = head->layout()->contentsMargins();
+        margins.setRight(margins.right() + gutter);
+        head->layout()->setContentsMargins(margins);
+        head->setFixedWidth(head->width() + gutter);
+        arrow = new Disclosure(head);
+        arrow->setGeometry(head->width() - gutter - 3, 3, gutter, head->height() - 6);
         setFixedHeight(head->height() + 4);
-        arrow->setGeometry(head->width() + 11, 0, 18, height());
-        closed = arrow->geometry().right() + 1;
+        closed = head->width() + 6;
         open = closed + 3;
         for (auto *child : members) {
             child->setParent(this);
@@ -199,7 +201,7 @@ class GroupStrip final : public QWidget {
             showMembers(arrow->isChecked());
             if (arrow->isChecked() && isVisible() && parentWidget() == area->widget()) {
                 const int available = area->viewport()->width();
-                const int last = qMin(x() + open + 3, x() + arrow->x() + available - 4);
+                const int last = qMin(x() + open + 3, x() + arrow->x() + available - 1);
                 auto *bar = area->horizontalScrollBar();
                 if (last > bar->value() + available)
                     bar->setValue(last - available);
