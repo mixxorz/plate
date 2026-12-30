@@ -108,6 +108,10 @@ def run_obs(root, cmd, cwd, env, data, label):
     ):
         print(text[-7000:], flush=True)
         raise RuntimeError(f"OBS failed ({child.returncode})")
+    if label == "live":
+        for line in text.splitlines():
+            if "[live]" in line:
+                print(line, flush=True)
     if label == "audio" or str(label).startswith("mic-"):
         for line in dict.fromkeys(line.split("[audio] ")[-1] for line in text.splitlines() if "[audio] " in line):
             print("[audio]", line, flush=True)
@@ -181,9 +185,13 @@ def check(root, cmd, cwd, env, data):
         else:
             assert (ids, stack["presets"]) == original
 
-    # Start the audio rehearsal in an empty disposable collection.
+    # Start outside Studio Mode in a clean collection.
     write_profile(root)
     env.pop("PLATE_RESTART")
+    run_obs(root, cmd, cwd, dict(env, PLATE_AUDIO="live"), data, "live")
+
+    # Start the audio rehearsal in an empty disposable collection.
+    write_profile(root)
     run_obs(root, cmd, cwd, dict(env, PLATE_AUDIO="1"), data, "audio")
     saved = json.loads((root / "basic/scenes/Rehearsal.json").read_text())
     for name in ("Movie", "Capture"):

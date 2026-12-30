@@ -32,6 +32,7 @@ class Mixer {
     QMap<QString, QString> programInputs;
     QList<OBSSceneItem> temporaryLocks;
     void unlock();
+    QString pendingSelection;
     bool following = false, resuming = false, awaitingStop = false;
     OBSSource scene(int) const;
     int identify(obs_source_t *) const;

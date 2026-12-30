@@ -122,8 +122,6 @@ class Grip final : public QLabel {
     }
 };
 
-// Reserve the button's space even when hidden. The whole unused end of a
-// lane owns hover, including the button, so crossing into it never closes it.
 // Keep the lane layout stationary. Only the group's horizontal clipping
 // edge moves, and the child controls retain their size and focus.
 class Disclosure final : public QToolButton {
@@ -237,6 +235,8 @@ class Lanes final : public QWidget {
   public:
     QList<QPair<QLayout *, QColor>> colors;
 };
+// Reserve the button's space even when hidden. The whole unused end of a
+// lane owns hover, including the button, so crossing into it never closes it.
 class SourceTail final : public QLabel {
     QScrollArea *scroll;
     void alignButton() {
@@ -477,8 +477,12 @@ bool Surface::eventFilter(QObject *object, QEvent *event) {
     if (mix && mix->route.busy &&
         (qobject_cast<QAbstractButton *>(object) || object->property("plateLayerId").isValid()) &&
         (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick ||
-         event->type() == QEvent::KeyPress || event->type() == QEvent::ContextMenu))
+         event->type() == QEvent::KeyPress || event->type() == QEvent::ContextMenu)) {
+        if (!mix->route.studio && event->type() == QEvent::MouseButtonPress)
+            QToolTip::showText(static_cast<QMouseEvent *>(event)->globalPosition().toPoint(),
+                               "Transition in progress", static_cast<QWidget *>(object), {}, 600);
         return true;
+    }
     if (object == layers.root && (event->type() == QEvent::Show || event->type() == QEvent::Hide))
         refresh = true;
     if (mix && (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove ||
@@ -501,12 +505,11 @@ bool Surface::eventFilter(QObject *object, QEvent *event) {
             refresh |= mix->sync();
         if (!mix->editable() || !unavailable.isEmpty() || (!paths.isEmpty() && paths.size() != urls.size())) {
             if (event->type() != QEvent::DragMove)
-                QToolTip::showText(
-                    pos,
-                    mix->editable()
-                        ? "Drop images and video separately from other files."
-                        : "Set up an editable Studio Mode Preview in Plate Layers before dropping files.",
-                    layers.root);
+                QToolTip::showText(pos,
+                                   mix->editable()
+                                       ? "Drop images and video separately from other files."
+                                       : "Finish setup or wait for the transition before dropping files.",
+                                   layers.root);
             drop->ignore();
             return true;
         }
@@ -746,7 +749,7 @@ void Surface::updatePicture(const Thumbnail &tile) {
 void Surface::stage(const std::function<void(Stack &)> &edit) {
     if (!mix || !unavailable.isEmpty() || mix->route.busy)
         return;
-    message = mix->stage(edit) ? mix->error : "Preview unavailable. Check Studio Mode and the transition.";
+    message = mix->stage(edit) ? mix->error : "The scene or mode changed. Try again after the transition.";
     draw();
 }
 void Surface::editLayer(QString id, const std::function<void(Layer &, Stack &)> &edit) {
@@ -862,7 +865,7 @@ void Surface::draw() {
                                   [](const Layer &l) { return l.independent && !l.choices.isEmpty(); });
     thumbnailSize->setVisible(hasLayers || held);
     thumbnailLabel->setVisible(hasLayers || held);
-    layouts.add->setEnabled(enabled && hasLayers && blocked < 0);
+    layouts.add->setEnabled(enabled && hasLayers && blocked < 0 && (r.studio || r.program >= 0));
     QString info = message;
     layers.status->setObjectName("plateStatus");
     layers.status->setTextFormat(Qt::PlainText);
@@ -876,18 +879,20 @@ void Surface::draw() {
         info = "Only on Program: " + mix->missingNative + ". Restore in Preview before taking.";
     else if (!mix->warning.isEmpty())
         info = mix->warning;
-    else if (!r.studio)
-        info = "Use Studio Mode to stage changes before taking them live.";
-    else if (!r.duplicate)
+    else if (r.studio && !r.duplicate)
         info = "In Studio Mode options, enable Duplicate Scene before staging.";
     else if (r.copies)
         info = "Turn off Duplicate Sources in Studio Mode options and restart OBS before staging.";
     else if (!configured)
-        info = "Set up two OBS scenes for Preview and Program. Your current scene stays on air.";
+        info = r.studio ? "Set up two OBS scenes for Preview and Program. Your current scene stays on air."
+                        : "Setup keeps the current scene on air. Click a tile or layout to switch live.";
     else if (!enabled)
-        info = "Start Plate in Preview to edit layers.";
+        info = r.studio ? "Start Plate in Preview to edit layers."
+                        : "The other Plate scene is active. Stop using it in OBS before switching live.";
     else if (info.isEmpty() && !mix->nativeWarning.isEmpty())
         info = mix->nativeWarning;
+    else if (info.isEmpty() && !r.studio)
+        info = "Live switching. Click a tile or layout to take it to Program.";
     else if (s.layers.isEmpty())
         info = "Drop an image or video here, or start with Add Layer.";
     layers.status->setText(info);
@@ -901,11 +906,13 @@ void Surface::draw() {
                 QString("A removed tile is still in Preview. Choose a tile or clear layer %1 before saving.")
                     .arg(blocked + 1);
         else if (!hasLayers && !held)
-            hint = "Add sources in Plate Layers, then save Preview as a layout.";
+            hint = r.studio ? "Add sources in Plate Layers, then save Preview as a layout."
+                            : "Add tiles in Plate Layers, then click to switch live.";
         else if (!hasLayers)
             hint = "Right-click a layer grip and uncheck Hold Across Layouts to save a layout.";
         else if (s.presets.isEmpty())
-            hint = "Save the current tile selections. Click a layout to recall them in Preview.";
+            hint = r.studio ? "Save the current tile selections. Click a layout to recall them in Preview."
+                            : "Save the live selection. Click a layout to switch live.";
     }
     layouts.status->setText(hint);
     layouts.status->setVisible(!hint.isEmpty());
@@ -919,12 +926,7 @@ void Surface::draw() {
             }
         });
     }
-    if (!r.studio && unavailable.isEmpty()) {
-        auto *studio = new QPushButton("Enable Studio Mode");
-        studio->setObjectName("enableStudio");
-        rows->addWidget(studio, 0, Qt::AlignLeft);
-        connect(studio, &QPushButton::clicked, this, [] { obs_frontend_set_preview_program_mode(true); });
-    } else if (!mix->missingNative.isEmpty() && mix->conflict.isEmpty() && unavailable.isEmpty()) {
+    if (!mix->missingNative.isEmpty() && mix->conflict.isEmpty() && unavailable.isEmpty()) {
         auto *recover = new QPushButton("Restore in Preview");
         recover->setObjectName("restoreNative");
         rows->addWidget(recover, 0, Qt::AlignLeft);
@@ -934,10 +936,11 @@ void Surface::draw() {
                 draw();
             }
         });
-    } else if ((!configured || (!enabled && !r.busy)) && unavailable.isEmpty() && mix->conflict.isEmpty()) {
+    } else if ((!configured || (r.studio && !enabled && !r.busy)) && unavailable.isEmpty() &&
+               mix->conflict.isEmpty()) {
         auto *create = new QPushButton(configured ? "Start Plate Preview" : "Set Up Plate");
         create->setObjectName("setup");
-        create->setEnabled(r.duplicate && !r.copies && !r.busy);
+        create->setEnabled((!r.studio || (r.duplicate && !r.copies)) && !r.busy);
         rows->addWidget(create, 0, Qt::AlignLeft);
         connect(create, &QPushButton::clicked, this, [this] {
             if (mix) {
@@ -1048,14 +1051,18 @@ void Surface::draw() {
             const int pv = preview ? count(staged) : 0, pg = program ? count(onAir) : 0;
             const bool partial = (pv && pv < ids.size()) || (pg && pg < ids.size());
             auto *btn = new Tally<QToolButton>(name, pv, pg, false, partial);
+            if (!r.studio)
+                btn->setAccessibleDescription("Switches live.");
             btn->setObjectName((header ? "group" : "shot") + QString::number(row) + "_" + key);
             auto *picture = tileFace(btn, name, s.thumbnailScale);
             if (partial) {
-                const auto detail = QString("%1\nPreview %2 of %4\nProgram %3 of %4")
-                                        .arg(name)
-                                        .arg(pv)
-                                        .arg(pg)
-                                        .arg(ids.size());
+                const auto detail = r.studio
+                                        ? QString("%1\nPreview %2 of %4\nProgram %3 of %4")
+                                              .arg(name)
+                                              .arg(pv)
+                                              .arg(pg)
+                                              .arg(ids.size())
+                                        : QString("%1\nProgram %2 of %3").arg(name).arg(pg).arg(ids.size());
                 btn->setToolTip(detail);
                 btn->setAccessibleName(detail);
             }
@@ -1163,8 +1170,7 @@ void Surface::draw() {
     }
     if (configured && !enabled) {
         for (auto *b : layers.scroll->widget()->findChildren<QAbstractButton *>())
-            if (b->objectName() != "setup" && b->objectName() != "restoreNative" &&
-                b->objectName() != "enableStudio")
+            if (b->objectName() != "setup" && b->objectName() != "restoreNative")
                 b->setEnabled(false);
     }
     if (monitor)
@@ -1340,16 +1346,21 @@ void Surface::tileMenu(QString id, QPoint point, QString choice) {
         const bool staged = selected.contains(choice);
         const bool video = hasVideo(mix->choices().value(choice));
         if (video)
-            menuAction(m, "geometry", staged ? "Edit Transform…" : "Edit Transform (select in Preview)", [=] {
-                if (!mix)
-                    return;
-                mix->sync();
-                if (!mix->editable())
-                    return;
-                mix->select(choice);
-                if (auto it = mix->item(choice))
-                    obs_frontend_open_sceneitem_edit_transform(it);
-            })->setEnabled(staged);
+            menuAction(m, "geometry",
+                       staged              ? "Edit Transform…"
+                       : mix->route.studio ? "Edit Transform (select in Preview)"
+                                           : "Edit Transform (select on Program)",
+                       [=] {
+                           if (!mix)
+                               return;
+                           mix->sync();
+                           if (!mix->editable())
+                               return;
+                           mix->select(choice);
+                           if (auto it = mix->item(choice))
+                               obs_frontend_open_sceneitem_edit_transform(it);
+                       })
+                ->setEnabled(staged);
         if (auto src = mix->choices().value(choice)) {
             if (obs_source_configurable(src))
                 menuAction(m, "properties", "Properties…", [=] { sourceDialog(choice, "properties"); });
@@ -1366,7 +1377,8 @@ void Surface::tileMenu(QString id, QPoint point, QString choice) {
                             auto copy = base->duplicate(n);
                             l.choices << copy;
                             l.collapsed = false;
-                            s.choose(l, {copy.id});
+                            if (mix->route.studio)
+                                s.choose(l, {copy.id});
                         }
                     });
                     selectNewTile(id);
@@ -1491,13 +1503,13 @@ void Surface::presetMenu(int i, QPoint point) {
     auto *m = new QMenu(layouts.root);
     m->setAttribute(Qt::WA_DeleteOnClose);
     editor = m;
-    m->addAction("Update from Preview", this, [=] {
+    m->addAction(mix->route.studio ? "Update from Preview" : "Update from Program", this, [=] {
          stage([&](Stack &s) {
              auto saved = s.memory();
              if (!saved.isEmpty())
                  s.presets[i].layout = saved;
          });
-     })->setEnabled(!mix->state.memory().isEmpty());
+     })->setEnabled(!mix->state.memory().isEmpty() && (mix->route.studio || mix->route.program >= 0));
     m->addAction("Rename Layout…", this, [=] {
         ask("Layout name", mix->state.presets.at(i).name,
             [=](QString n) { stage([&](Stack &s) { s.presets[i].name = n; }); });
@@ -1621,7 +1633,8 @@ void Surface::addChoice(QString id, Choice c) {
         anchor.clear();
         l.choices << c;
         l.collapsed = false;
-        s.choose(l, {c.id});
+        if (mix->route.studio)
+            s.choose(l, {c.id});
     });
     selectNewTile(id);
 }
@@ -1631,8 +1644,11 @@ void Surface::selectNewTile(const QString &layer) {
     const auto row = mix->state.order().indexOf(layer);
     if (row < 0)
         return;
-    const auto choice = visible(mix->state.layers.at(row), mix->state.preview).value(0);
-    mix->select(choice);
+    if (mix->state.layers.at(row).choices.isEmpty())
+        return;
+    const auto choice = mix->state.layers.at(row).choices.last().id;
+    if (mix->route.studio)
+        mix->select(choice);
     reveal(layers.scroll, QString("shot%1_%2").arg(row).arg(choice));
 }
 void Surface::dropFiles(const QStringList &paths, const QPoint &pos) {

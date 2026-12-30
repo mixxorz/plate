@@ -419,7 +419,7 @@ void Mixer::mirrorNative(int bank, obs_source_t *out, bool missingOnly) {
         // If swap was switched off while Preview still held a removed
         // item, the editable copy needs that same input and private ID.
         const bool managed = !key(src).isEmpty();
-        const bool retained = managed && !visuals.contains(id) && findCue(state.program, id);
+        const bool retained = managed && !visuals.contains(id) && findCue(state.preview, id);
         if (managed && !retained && !existing.contains(id))
             continue;
         order << id;
@@ -579,15 +579,29 @@ bool Mixer::read(obs_source_t *s, Bus &layout, bool draft) {
 OBSSceneItem Mixer::item(const QString &id) const {
     if (id.isEmpty())
         return {};
-    for (auto &i : items(scene(1 - state.live)))
-        if (itemId(i) == id)
-            return i;
-    return {};
+    auto find = [&](int bank) -> OBSSceneItem {
+        for (auto &i : items(scene(bank)))
+            if (itemId(i) == id)
+                return i;
+        return {};
+    };
+    if (!route.studio && route.program >= 0 && findCue(state.program, id))
+        return find(route.program);
+    auto target = find(1 - state.live);
+    if (!target && !route.studio && route.program >= 0)
+        return find(route.program);
+    return target;
 }
 void Mixer::select(const QString &id) {
-    if (!editable() || !hasVideo(choices().value(id)))
+    if (!hasVideo(choices().value(id)))
         return;
-    for (auto &i : items(scene(route.preview)))
+    if (!route.studio && route.busy) {
+        pendingSelection = id;
+        return;
+    }
+    if (!editable())
+        return;
+    for (auto &i : items(scene(route.studio ? route.preview : route.program)))
         obs_sceneitem_select(i, itemId(i) == id && obs_sceneitem_visible(i));
 }
 Placement Mixer::placement(const QString &id, QSize size) const {
@@ -755,7 +769,32 @@ bool Mixer::sync() {
     }
     bool changed = !(next == route);
     route = next;
-    if (!route.busy && route.program >= 0) {
+    if (route.studio)
+        pendingSelection.clear();
+    if (!route.busy && !route.studio) {
+        // Normal mode has just one operator bus. Read the actual live items,
+        // including canvas edits. Never write to this scene to cue a change.
+        state.fresh = false;
+        following = false;
+        if (route.program >= 0) {
+            state.live = route.program;
+            changed = read(out, state.program, false) || changed;
+            for (auto &l : state.layers)
+                for (auto &c : l.choices)
+                    if (auto *cue = findCue(state.program, c.id))
+                        c.frame = cue->frame;
+            state.programOrder = state.order();
+        } else {
+            state.program.clear();
+            programInputs.clear();
+        }
+        state.preview = state.program;
+        if (!pendingSelection.isEmpty()) {
+            auto id = std::exchange(pendingSelection, QString{});
+            if (findCue(state.program, id))
+                select(id);
+        }
+    } else if (!route.busy && route.program >= 0) {
         if (route.program != state.live) {
             state.take();
             changed = true;
@@ -767,11 +806,9 @@ bool Mixer::sync() {
             state.fresh = false;
         if (entering && route.duplicate && !route.copies && route.preview == route.program && ready()) {
             following = true;
-            if (!state.fresh) {
-                auto target = scene(1 - state.live);
-                obs_frontend_set_current_preview_scene(target);
-                route.preview = 1 - state.live;
-            }
+            // Start with an editable copy of the actual output. The spare
+            // can still contain an earlier normal-mode composition.
+            state.fresh = true;
         }
         if (state.fresh && (!conflict.isEmpty() || !oldConflict.isEmpty())) {
             state.fresh = false;
@@ -812,7 +849,7 @@ bool Mixer::sync() {
         following = true;
     if (!route.busy && route.preview < 0 && route.studio)
         following = false;
-    if (!state.scenes[0].isEmpty() && route.studio)
+    if (!state.scenes[0].isEmpty())
         watchTransitions();
     if (offAir() && !state.fresh) {
         auto target = scene(route.preview);
@@ -822,7 +859,13 @@ bool Mixer::sync() {
         resuming = false;
     return changed || oldConflict != conflict || oldWarning != nativeWarning || oldMissing != missingNative;
 }
-bool Mixer::editable() const { return offAir() && conflict.isEmpty() && missingNative.isEmpty(); }
+bool Mixer::editable() const {
+    if (route.busy || !conflict.isEmpty() || !missingNative.isEmpty())
+        return false;
+    if (route.studio)
+        return offAir();
+    return ready() && !obs_source_active(scene(1 - state.live));
+}
 bool Mixer::offAir() const {
     return route.studio && route.duplicate && !route.copies && !route.busy &&
            route.preview == 1 - state.live && route.preview != route.program && ready() &&
@@ -830,7 +873,7 @@ bool Mixer::offAir() const {
 }
 void Mixer::setup() {
     sync();
-    if (!route.duplicate || route.copies || route.busy)
+    if ((route.studio && (!route.duplicate || route.copies)) || route.busy)
         return;
     error.clear();
     bool create = !ready();
@@ -854,17 +897,56 @@ void Mixer::setup() {
         resolveInputs();
         write(1 - state.live);
     }
-    obs_frontend_set_current_preview_scene(scene(1 - state.live));
+    if (route.studio)
+        obs_frontend_set_current_preview_scene(scene(1 - state.live));
     sync();
 }
 bool Mixer::stage(const std::function<void(Stack &)> &edit) {
+    const bool studio = route.studio;
     sync();
-    if (!editable())
+    if (!editable() || studio != route.studio)
         return false;
     error.clear();
-    edit(state);
-    resolveInputs();
-    write(route.preview);
+    if (studio) {
+        edit(state);
+        resolveInputs();
+        write(route.preview);
+    } else {
+        const int bank = 1 - state.live;
+        auto spare = scene(bank);
+        auto before = state;
+        edit(state);
+        const bool take = state.preview != state.program;
+        // Keep unassigned OBS items intact, but don't take a new one
+        // live by accident when switching to the inactive scene.
+        if (take) {
+            for (auto &item : items(spare)) {
+                if (key(item).isEmpty() && obs_sceneitem_visible(item) &&
+                    !programInputs.contains(itemId(item))) {
+                    error = QString("Check “%1” in %2 with Plate Mode off before switching live.")
+                                .arg(obs_source_get_name(obs_sceneitem_get_source(item)),
+                                     obs_source_get_name(spare));
+                    state = before;
+                    return true;
+                }
+            }
+        }
+        resolveInputs();
+        // Match independent OBS slots before applying the operator's new
+        // stacking order. The old Program can still contain deleted tiles.
+        if (take && route.program >= 0)
+            mirrorNative(bank, scene(route.program));
+        write(bank);
+        if (!error.isEmpty()) {
+            state = before;
+            resolveInputs();
+            write(bank);
+        } else if (take) {
+            // OBS applies the selected transition, duration and any native
+            // scene overrides. No source setting or mixer change is needed.
+            obs_frontend_set_current_scene(spare);
+        }
+    }
     sync();
     return true;
 }

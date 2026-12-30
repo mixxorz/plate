@@ -52,7 +52,7 @@ bool fading = false;
 int bestDistance = 256;
 std::atomic<int> frames{0}, sound{0}, doubled{0};
 QString cameraId, deckId;
-bool sampleRamp = false;
+bool sampleRamp = false, strayFrame = false;
 QList<int> ramp;
 void video(void *, video_data *v) {
     QImage image(v->data[0], 320, 180, v->linesize[0], QImage::Format_RGBA8888);
@@ -60,6 +60,7 @@ void video(void *, video_data *v) {
     latest = image.copy();
     if (sampleRamp) {
         auto pixel = image.pixelColor(160, 90);
+        strayFrame |= pixel.green() > 12 || pixel.red() + pixel.blue() < 210;
         ramp << pixel.red() - pixel.blue();
     }
     if (!reference.isNull() && reference != latest)
@@ -348,7 +349,7 @@ QPushButton *transition() {
     require(false, "native Transition button");
     return nullptr;
 }
-void take(bool fade = false, int duration = 2000) {
+void setTransition(bool fade, int duration) {
     obs_frontend_source_list list{};
     obs_frontend_get_transitions(&list);
     bool found = false;
@@ -363,8 +364,12 @@ void take(bool fade = false, int duration = 2000) {
     obs_frontend_source_list_free(&list);
     if (fade)
         obs_frontend_set_transition_duration(duration);
+    require(found, "native transition");
+}
+void take(bool fade = false, int duration = 2000) {
+    setTransition(fade, duration);
     auto *button = transition();
-    require(found && button->isEnabled(), "ready for native transition");
+    require(button->isEnabled(), "ready for native transition");
     button->click();
 }
 template <class T> T *widget(QString name) {
@@ -872,7 +877,9 @@ void settle() {
         require(delta(b, sample("closed")) < 3, "B survives dock and Studio Mode exit");
         showDocks();
         QTimer::singleShot(450, [] {
-            require(!widget<QPushButton>("layout3")->isEnabled(), "no staging in normal mode");
+            require(widget<QPushButton>("layout3")->isEnabled() &&
+                        !widget<QPushButton>("layout3")->accessibleName().contains("Preview"),
+                    "normal mode has live controls only");
             obs_frontend_set_preview_program_mode(true);
             QTimer::singleShot(700, [] {
                 click("layout3");
@@ -2313,6 +2320,235 @@ void swapTest() {
         QTimer::singleShot(1800, cancelTbar);
     });
 }
+// Exercise the same buttons in a fresh, single-monitor OBS session.
+void directSwitch(int step = 0) {
+    static int prior;
+    auto peak = rightPeak.load();
+    auto color = sample("live-" + QString::number(step)).pixelColor(160, 90);
+    blog(LOG_INFO, "[live] %d %s peak %.5f", step, qPrintable(color.name()), peak);
+    if (step) {
+        require(sound > prior + 4 && !doubled, "global audio while switching live");
+        bool mic = step >= 8 && step <= 12;
+        require(std::abs(peak - (mic ? .03125f : 0.f)) < .002f, "live mic follows tiles");
+    }
+    auto press = [](QToolButton *b) {
+        auto *view = layers->findChild<QWidget *>("plate-layers")->findChild<QScrollArea *>();
+        view->ensureWidgetVisible(b, 2, 2);
+        pressed = b;
+        dropPoint = b->mapToGlobal(b->rect().center());
+        pointerEvent(QEvent::MouseButtonPress, dropPoint);
+        releaseDrag();
+    };
+    switch (step) {
+    case 0: {
+        require(!obs_frontend_preview_program_mode_active(), "fresh normal mode");
+        click("setup");
+        click("addLayer");
+        for (auto name : {"Red", "Blue", "Green"}) {
+            OBSDataAutoRelease settings = obs_data_create();
+            obs_data_set_int(settings, "color",
+                             !qstrcmp(name, "Blue")    ? 0xffff0000
+                             : !qstrcmp(name, "Green") ? 0xff00ff00
+                                                       : 0xff0000ff);
+            obs_data_set_int(settings, "width", 1280);
+            obs_data_set_int(settings, "height", 720);
+            OBSSourceAutoRelease src = obs_source_create("color_source_v3", name, settings, nullptr);
+            enter("source", name);
+        }
+        OBSSourceAutoRelease mic = obs_source_create("plate_mic", "Host", nullptr, nullptr);
+        obs_source_set_volume(mic, .5f);
+        enter("source", "Host");
+        widget<QSlider>("thumbnailSize")->setValue(4);
+        setTransition(false, 0);
+        break;
+    }
+    case 1:
+        require(color.red() < 10 && color.blue() < 10,
+                "setup and adding sources leave ordinary Program intact");
+        press(tile(0, "Red"));
+        break;
+    case 2: {
+        require(color.red() > 235 && tile(0, "Red")->accessibleName() == "Red, Used in Program",
+                "live Cut and red tally");
+        enter("saveLayout", "Red");
+        setTransition(true, 500);
+        break;
+    }
+    case 3:
+    case 4: {
+        {
+            std::lock_guard guard(frameLock);
+            sampleRamp = false;
+            int mixed = 0, last = -255;
+            for (int v : ramp) {
+                if (step == 3)
+                    v = -v;
+                require(v >= last - 10, "no reversal in direct Fade");
+                last = v;
+                mixed += std::abs(v) < 240;
+            }
+            blog(LOG_INFO, "[live] 500 ms Fade, %d intermediate frames, stray %d", mixed, int(strayFrame));
+            require(!strayFrame && mixed >= 2 && mixed < 23, "native Fade ramp");
+        }
+        OBSSourceAutoRelease tr = obs_frontend_get_current_transition();
+        require(!qstrcmp(obs_source_get_unversioned_id(tr), "fade_transition") &&
+                    obs_frontend_get_transition_duration() == 500,
+                "native setting retained");
+        if (step == 3) {
+            require(color.blue() > 235 && tile(0, "Blue")->accessibleName() == "Blue, Used in Program",
+                    "third shot ignored");
+            enter("saveLayout", "Blue");
+        } else {
+            require(color.red() > 235 && tile(0, "Red")->accessibleName() == "Red, Used in Program",
+                    "busy Clear ignored");
+            setTransition(false, 0);
+            click("layout1");
+        }
+        break;
+    }
+    case 5: {
+        makeGroup(0, "Red", "Host", "Presenter");
+        click("expandGroup");
+        setTransition(false, 0);
+        break;
+    }
+    case 6:
+        require(color.blue() > 235, "grouping and disclosure off air");
+        {
+            OBSSourceAutoRelease mic = obs_get_source_by_name("Host");
+            obs_source_set_muted(mic, true);
+        }
+        press(groupButton(0));
+        break;
+    case 7: {
+        require(color.red() > 235 && groupButton(0)->accessibleName().contains("Used in Program"),
+                "group live");
+        auto *meter = groupButton(0)->findChild<QWidget *>("audioMeter");
+        require(meter && meter->isVisible(), "group meter");
+        auto value = meter->grab().toImage().scaled(meter->size()).pixelColor(6, meter->height() - 4);
+        blog(LOG_INFO, "[live] muted input %s, mixed peak %.5f", qPrintable(value.name()), peak);
+        require(value.red() > 140 && value.red() == value.green() && value.green() == value.blue(),
+                "muted input stays visible in gray");
+        OBSSourceAutoRelease mic = obs_get_source_by_name("Host");
+        obs_source_set_muted(mic, false);
+        enter("saveLayout", "Presenter");
+        screenshot("Plate-Live-Group");
+        auto *head = groupButton(0);
+        head->parentWidget()->findChild<QToolButton *>("expandGroup")->click();
+        obs_frontend_set_preview_program_mode(true);
+        break;
+    }
+    case 8:
+        require(color.red() > 235 && groupButton(0)->accessibleName().contains("Used in Preview"),
+                "Studio starts from Program");
+        click("layout1");
+        break;
+    case 9:
+        require(color.red() > 235 && tile(0, "Blue")->accessibleName().contains("Used in Preview"),
+                "no leak from Studio");
+        obs_frontend_set_preview_program_mode(false);
+        break;
+    case 10:
+        require(color.red() > 235 && !tile(0, "Blue")->accessibleName().contains("Preview"),
+                "Studio exit retains Program");
+        modifier(tile(0, "Blue"), Qt::ShiftModifier);
+        break;
+    case 11:
+        require(color.blue() > 235, "Shift adds the right-hand shot");
+        beginDrag(groupButton(0), tile(0, "Blue"), QPoint(22, 0));
+        releaseDrag();
+        break;
+    case 12:
+        require(color.red() > 235, "group drag changes live stacking");
+        click("layout0");
+        break;
+    case 13: {
+        require(color.red() > 235 && groupButton(0)->accessibleName().contains("Program 1 of 2"),
+                "partial group live");
+        plateMode(false);
+        OBSSourceAutoRelease scene = obs_frontend_get_current_scene();
+        auto *red = obs_scene_find_source(obs_scene_from_source(scene), "Red");
+        require(red && obs_sceneitem_visible(red), "native live scene");
+        vec2 pos;
+        vec2_set(&pos, 240, 0);
+        obs_sceneitem_set_pos(red, &pos);
+        plateMode(true);
+        break;
+    }
+    case 14:
+        require(color.red() > 235 && sample("live-moving").pixelColor(10, 90).red() < 10,
+                "native live transform");
+        click("clearLayer0");
+        break;
+    case 15:
+        require(color.red() < 10 && color.blue() < 10, "live clear");
+        click("layout0");
+        break;
+    case 16:
+        require(color.red() > 235 && sample("live-recalled").pixelColor(10, 90).red() < 10,
+                "recall keeps live framing");
+        option(groupButton(0), "removeChoice");
+        dialog<QMessageBox>()->button(QMessageBox::Yes)->click();
+        break;
+    case 17:
+        require(color.red() < 10 && color.blue() < 10 &&
+                    !tile(0, "Blue")->accessibleName().contains("Program"),
+                "live group removal");
+        press(tile(0, "Blue"));
+        break;
+    case 18:
+        modifier(tile(0, "Green"), Qt::ShiftModifier);
+        break;
+    case 19:
+        require(color.green() > 235, "second tile above first");
+        {
+            OBSDataAutoRelease settings = obs_data_create();
+            obs_data_set_int(settings, "color", 0xff00ffff);
+            OBSSourceAutoRelease src = obs_source_create("color_source_v3", "Yellow", settings, nullptr);
+            enter("source", "Yellow");
+        }
+        break;
+    case 20:
+        modifier(tile(0, "Yellow"), Qt::ShiftModifier);
+        break;
+    case 21:
+        require(color.green() > 235 && color.red() > 235, "third tile above second");
+        makeGroup(0, "Blue", "Yellow", "Pair");
+        break;
+    case 22:
+        require(sample("grouped") == QImage(dir + "/live-21.png").convertToFormat(QImage::Format_RGBA8888),
+                "nonadjacent grouping preserves exact picture");
+        click("layout1");
+        break;
+    case 23:
+        require(color.blue() > 235 && groupButton(0)->accessibleName().contains("Program 1 of 2"),
+                "earlier layout recalls only Blue");
+        finish();
+        return;
+    }
+    if (step == 2 || step == 3) {
+        {
+            std::lock_guard guard(frameLock);
+            ramp.clear();
+            sampleRamp = true;
+            strayFrame = false;
+        }
+        press(tile(0, step == 2 ? "Blue" : "Red"));
+        QTimer::singleShot(100, [=] {
+            OBSSourceAutoRelease tr = obs_get_output_source(0);
+            OBSSourceAutoRelease dst = obs_transition_get_source(tr, OBS_TRANSITION_SOURCE_B);
+            require(dst, "second click during blend");
+            blog(LOG_INFO, "[live] attempt %s at %.3f", step == 2 ? "Green" : "Clear",
+                 obs_transition_get_time(tr));
+            press(step == 2 ? tile(0, "Green") : widget<QToolButton>("clearLayer0"));
+        });
+    }
+    QTimer::singleShot(780, [step] {
+        prior = sound;
+        rightPeak = 0;
+        QTimer::singleShot(470, [step] { directSwitch(step + 1); });
+    });
+}
 void start() {
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     if (qEnvironmentVariableIsSet("PLATE_BASELINE"))
@@ -2376,6 +2612,10 @@ void start() {
         OBSSourceAutoRelease house = obs_source_create("plate_signal", "House audio", nullptr, nullptr);
         obs_set_output_source(1, house);
         showDocks();
+        if (qEnvironmentVariable("PLATE_AUDIO") == "live") {
+            QTimer::singleShot(950, [] { directSwitch(); });
+            return;
+        }
         obs_frontend_set_preview_program_mode(true);
         QTimer::singleShot(1000, [] {
             if (qEnvironmentVariable("PLATE_AUDIO") == "1")
