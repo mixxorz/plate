@@ -48,34 +48,73 @@ void Stack::restoreOrder(const QStringList &ids) {
             original << l;
     layers = original;
 }
+const Cue *findCue(const Bus &bus, const QString &id) {
+    for (const auto &cue : bus)
+        if (cue.choice == id)
+            return &cue;
+    return nullptr;
+}
 QStringList visible(const Layer &l, const Bus &bus) {
     QStringList ids;
-    auto cue = bus.value(l.id);
-    if (cue.visible)
-        ids << cue.choice;
-    for (const auto &tile : l.choices)
-        if (bus.value(slot(tile.id)).visible)
-            ids << tile.id;
-    for (const auto &id : l.removed.keys())
-        if (bus.value(slot(id)).visible)
-            ids << id;
+    for (const auto &cue : bus)
+        if (l.owns(cue.choice))
+            ids << cue.choice;
     return ids;
 }
-void Stack::choose(const Layer &l, Cue cue) {
+// Reinsert only the edited lane. Unrelated items, including a returned
+// native snapshot that spans several lanes, keep their relative order.
+void Stack::restack(const Layer *only) {
+    Bus next;
+    if (only) {
+        for (const auto &cue : std::as_const(preview))
+            if (!only->owns(cue.choice))
+                next << cue;
+    }
+    QSet<QString> above;
+    for (const auto &l : std::as_const(layers)) {
+        if (only && only->id != l.id) {
+            for (const auto &c : l.choices)
+                above.insert(c.id);
+            for (const auto &id : l.removed.keys())
+                above.insert(id);
+            continue;
+        }
+        int pos = 0;
+        if (only)
+            while (pos < next.size() && !above.contains(next.at(pos).choice))
+                ++pos;
+        for (const auto &cue : std::as_const(preview))
+            if (l.removed.contains(cue.choice))
+                next.insert(pos++, cue);
+        for (const auto &c : l.choices)
+            if (auto cue = findCue(preview, c.id))
+                next.insert(pos++, *cue);
+        if (only)
+            break;
+    }
+    preview = next;
+}
+void Stack::choose(const Layer &l, const QStringList &ids) {
+    preview.removeIf([&](const Cue &cue) { return l.owns(cue.choice); });
     for (const auto &tile : l.choices)
-        preview.remove(slot(tile.id));
-    for (const auto &id : l.removed.keys())
-        preview.remove(slot(id));
-    preview[l.id] = cue;
+        if (ids.contains(tile.id))
+            preview.append({tile.id, tile.frame});
+    if (!ids.isEmpty())
+        restack(&l);
+}
+void Stack::toggle(const Layer &l, const Choice &tile) {
+    if (!preview.removeIf([&](const Cue &cue) { return tile.id == cue.choice; }))
+        preview.append({tile.id, tile.frame});
+    restack(&l);
 }
 int Stack::unsavableLane() const {
     for (int i = 0; i < layers.size(); ++i) {
         const auto &l = layers.at(i);
         if (l.independent)
             continue;
-        const auto ids = visible(l, preview);
-        if (ids.size() > 1 || l.removed.contains(ids.value(0)))
-            return i;
+        for (const auto &id : l.removed.keys())
+            if (findCue(preview, id))
+                return i;
     }
     return -1;
 }
@@ -84,7 +123,7 @@ Layout Stack::memory() const {
     if (unsavableLane() < 0)
         for (const auto &l : layers)
             if (!l.independent && !l.choices.isEmpty())
-                m[l.id] = visible(l, preview).value(0);
+                m[l.id] = visible(l, preview);
     return m;
 }
 Layout Stack::included(const Layout &saved) const {
@@ -100,19 +139,18 @@ bool Stack::matches(const Layout &m, const Bus &bus) const {
         if (!active.contains(l.id))
             continue;
         const auto ids = visible(l, bus);
-        if (ids.size() > 1 || ids.value(0) != active.value(l.id))
+        const auto &expected = active.value(l.id);
+        if (ids.size() != expected.size() ||
+            !std::all_of(ids.begin(), ids.end(), [&](const QString &id) { return expected.contains(id); }))
             return false;
     }
     return !active.isEmpty();
 }
 void Stack::recall(const Layout &m) {
-    for (const auto &l : layers) {
+    for (const auto &l : std::as_const(layers)) {
         if (l.independent || !m.contains(l.id))
             continue;
-        if (const auto *tile = l.find(m.value(l.id)))
-            choose(l, {tile->id, true, tile->frame});
-        else
-            choose(l, {});
+        choose(l, m.value(l.id));
     }
 }
 // A gap is measured before removing the original tiles. Gather in display
@@ -124,64 +162,42 @@ QString Stack::moveTiles(const QSet<QString> &ids, int row, int gap) {
     const auto dest = layers.at(row);
     const auto target = dest.id;
     QList<Choice> moving;
-    Cue winner;
     int insert = gap;
-    for (const auto &l : std::as_const(layers)) {
-        const auto staged = visible(l, preview);
+    for (const auto &l : std::as_const(layers))
         for (int i = 0; i < l.choices.size(); ++i) {
             const auto &tile = l.choices.at(i);
             if (!ids.contains(tile.id))
                 continue;
             moving << tile;
-            if (l.id == target) {
-                if (i < gap)
-                    --insert;
-            } else if (!winner.visible && staged.contains(tile.id))
-                winner = preview.value(slot(tile.id), preview.value(l.id));
+            if (l.id == target && i < gap)
+                --insert;
         }
-    }
     if (moving.size() != ids.size())
         return "Selection changed. Select the tiles again.";
 
-    if (winner.visible)
-        choose(dest, winner);
     for (auto &l : layers) {
         const int count = l.choices.removeIf([&](const Choice &c) { return ids.contains(c.id); });
         if (!count || l.id == target)
             continue;
-
-        // Keep the live picture in its original native position, even if
-        // the old layer is removed. No physical Program item is touched.
-        const auto live = program.value(l.id);
-        if (ids.contains(live.choice)) {
-            program.remove(l.id);
-            if (live.visible)
-                program[slot(live.choice)] = live;
-        }
-        if (ids.contains(preview.value(l.id).choice))
-            preview.remove(l.id);
         for (auto &preset : presets) {
             auto &layout = preset.layout;
             if (!layout.contains(l.id))
                 continue;
-            const auto saved = layout.value(l.id);
-            if (ids.contains(saved)) {
-                // Preserve the destination choice, then the first incoming
-                // selection. Hold applies at recall, not at arrangement time.
-                if (layout.value(target).isEmpty())
-                    layout[target] = saved;
-                layout[l.id].clear();
-            } else if (!layout.contains(target) && dest.choices.isEmpty())
-                layout[target] = QString{};
+            for (const auto &id : layout.value(l.id))
+                if (ids.contains(id)) {
+                    layout[target].append(id);
+                    layout[l.id].removeAll(id);
+                }
+            if (dest.choices.isEmpty() && !layout.contains(target))
+                layout[target] = QStringList{};
             if (l.choices.isEmpty())
                 layout.remove(l.id);
         }
     }
-    for (const auto &c : moving) {
-        if (!dest.find(c.id))
-            preview.remove(slot(c.id));
+    for (const auto &c : moving)
         layers[row].choices.insert(insert++, c);
-    }
+    if (std::any_of(moving.begin(), moving.end(), [&](const Choice &c) { return findCue(preview, c.id); }))
+        restack(&layers.at(row));
     return {};
 }
 QString Stack::removeTiles(const QSet<QString> &ids) {
@@ -196,22 +212,15 @@ QString Stack::removeTiles(const QSet<QString> &ids) {
         for (const auto &c : std::as_const(l.choices)) {
             if (!ids.contains(c.id))
                 continue;
-            preview.remove(slot(c.id));
-            if (preview.value(l.id).choice == c.id)
-                preview.remove(l.id);
-            // Keep the old native item in its own slot, just like a live
-            // cross-lane move. No reusable choice or source copy is needed.
-            if (program.value(l.id).choice == c.id)
-                program[slot(c.id)] = program.take(l.id);
-            if (program.value(slot(c.id)).visible)
+            if (findCue(program, c.id))
                 l.removed[c.id] = c.name;
         }
         l.choices.removeIf([&](const Choice &c) { return ids.contains(c.id); });
     }
+    preview.removeIf([&](const Cue &cue) { return ids.contains(cue.choice); });
     for (auto &preset : presets)
-        for (auto &id : preset.layout)
-            if (ids.contains(id))
-                id.clear(); // An omitted lane would leave the wrong picture up.
+        for (auto &selection : preset.layout)
+            selection.removeIf([&](const QString &id) { return ids.contains(id); });
     return {};
 }
 void Stack::erase(const QString &id) {
@@ -224,8 +233,6 @@ void Stack::erase(const QString &id) {
     layers.removeIf([&](auto &l) { return id == l.id; });
     for (auto &p : presets)
         p.layout.remove(id);
-    preview.remove(id);
-    program.remove(id);
     programOrder.removeAll(id);
 }
 
@@ -265,14 +272,19 @@ Frame Frame::decode(QJsonArray a) {
             n(16, 6),
             n(17, 1)};
 }
-static QJsonObject encode(const Bus &m) {
-    QJsonObject o;
-    for (auto it = m.begin(); it != m.end(); ++it)
-        o[it.key()] = QJsonArray{it->choice, it->visible, it->frame.encode()};
-    return o;
+static QJsonArray encode(const Bus &bus) {
+    QJsonArray array;
+    for (const auto &cue : bus)
+        array.append(QJsonArray{cue.choice, cue.frame.encode()});
+    return array;
 }
-static Bus decode(QJsonObject o, QSize size) {
-    Bus m;
+struct LegacyCue {
+    QString choice;
+    bool visible;
+    Frame frame;
+};
+static QMap<QString, LegacyCue> legacy(QJsonObject o, QSize size) {
+    QMap<QString, LegacyCue> m;
     for (auto it = o.begin(); it != o.end(); ++it) {
         auto a = it.value().toArray();
         if (a.size() != 3 && a.size() != 7)
@@ -322,10 +334,10 @@ QByteArray Stack::save() const {
     for (const auto &p : presets) {
         QJsonObject ids;
         for (auto it = p.layout.cbegin(); it != p.layout.cend(); ++it)
-            ids[it.key()] = it.value();
+            ids[it.key()] = QJsonArray::fromStringList(it.value());
         memories.append(QJsonObject{{"name", p.name}, {"layout", ids}});
     }
-    return QJsonDocument(QJsonObject{{"version", 4},
+    return QJsonDocument(QJsonObject{{"version", 5},
                                      {"sceneA", scenes[0]},
                                      {"sceneB", scenes[1]},
                                      {"live", live},
@@ -341,7 +353,7 @@ QByteArray Stack::save() const {
 bool Stack::load(const QByteArray &data, QSize size) {
     auto root = QJsonDocument::fromJson(data).object();
     int version = root["version"].toInt();
-    if ((version < 1 || version > 4) || !root["layers"].isArray())
+    if ((version < 1 || version > 5) || !root["layers"].isArray())
         return false;
     Stack s;
     s.scenes[0] = root["sceneA"].toString();
@@ -389,25 +401,55 @@ bool Stack::load(const QByteArray &data, QSize size) {
         }
         s.layers << l;
     }
-    s.preview = decode(root["preview"].toObject(), size);
-    s.program = decode(root["program"].toObject(), size);
+    auto decode = [&](const QJsonValue &data) {
+        Bus bus;
+        if (version < 5) {
+            for (auto &cue : legacy(data.toObject(), size))
+                if (cue.visible)
+                    bus.append({cue.choice, cue.frame});
+        } else {
+            for (const auto &item : data.toArray()) {
+                auto a = item.toArray();
+                if (a.size() == 2 && tileIds.contains(a.at(0).toString()))
+                    bus.append({a.at(0).toString(), Frame::decode(a.at(1).toArray())});
+            }
+        }
+        return bus;
+    };
+    s.preview = decode(root["preview"]);
+    s.program = decode(root["program"]);
     for (auto id : root["order"].toArray())
         s.programOrder << id.toString();
-    if (version < 3)
-        for (auto &l : s.layers)
-            for (auto &c : l.choices)
-                c.frame = s.preview.value(l.id).frame;
+    if (version < 5) {
+        s.restack();
+        if (version < 3) {
+            auto old = legacy(root["preview"].toObject(), size);
+            for (auto &l : s.layers)
+                for (auto &c : l.choices)
+                    c.frame = old.value(l.id).frame;
+        }
+    }
     // Older layouts could store several crops of one tile. Preserve each
     // distinct framing once, using the same OBS input or immutable graphic.
     QMap<QString, QStringList> variants;
     for (QJsonValue value : root["presets"].toArray()) {
         Preset preset{value["name"].toString(), {}};
         auto saved = value["layout"].toObject();
-        if (version == 4) {
-            for (auto it = saved.begin(); it != saved.end(); ++it)
-                preset.layout[it.key()] = it.value().toString();
+        if (version >= 4) {
+            for (auto it = saved.begin(); it != saved.end(); ++it) {
+                auto &selection = preset.layout[it.key()];
+                if (version == 4) {
+                    if (!it.value().toString().isEmpty())
+                        selection << it.value().toString();
+                } else {
+                    if (!it.value().isArray())
+                        return false;
+                    for (auto id : it.value().toArray())
+                        selection << id.toString();
+                }
+            }
         } else {
-            const auto old = decode(saved, size);
+            const auto old = legacy(saved, size);
             for (auto &l : s.layers) {
                 if (!old.contains(l.id))
                     continue;
@@ -429,7 +471,7 @@ bool Stack::load(const QByteArray &data, QSize size) {
                         l.choices << tile;
                     }
                 }
-                preset.layout[l.id] = cue.visible ? id : QString{};
+                preset.layout[l.id] = cue.visible ? QStringList{id} : QStringList{};
             }
         }
         s.presets << preset;

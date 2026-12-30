@@ -20,23 +20,25 @@ int main() {
     b.choices = {three};
     c.choices = {four};
     groups.layers = {a, b, c};
-    groups.program[a.id] = {one.id, true, {}};
-    groups.preview[a.id] = {two.id, true, two.frame};
-    groups.presets.append({"Split", {{a.id, two.id}, {b.id, three.id}, {c.id, QString{}}}});
+    groups.program = {{one.id, {}}};
+    groups.preview = {{two.id, two.frame}};
+    groups.presets.append(
+        {"Split", {{a.id, QStringList{two.id}}, {b.id, QStringList{three.id}}, {c.id, QStringList{}}}});
     auto unchanged = groups.save();
     CHECK(!groups.moveTiles({one.id, uid()}, 2, 0).isEmpty());
     CHECK(!groups.moveTiles({one.id}, 2, 3).isEmpty());
     CHECK(!groups.removeTiles({three.id, uid()}).isEmpty());
     CHECK(groups.save() == unchanged);
     auto deleted = groups;
-    deleted.program[b.id] = {three.id, true, two.frame};
-    deleted.presets.append({"Only one", {{a.id, one.id}}});
-    deleted.presets.append({"Both", {{a.id, one.id}, {b.id, three.id}}});
+    deleted.program.prepend({three.id, two.frame});
+    deleted.presets.append({"Only one", {{a.id, QStringList{one.id}}}});
+    deleted.presets.append({"Both", {{a.id, QStringList{one.id}}, {b.id, QStringList{three.id}}}});
     CHECK(deleted.removeTiles({one.id, three.id}).isEmpty());
     CHECK(deleted.layers[0].choices.size() == 1 && deleted.layers[0].choices.first().source == one.source);
-    CHECK(deleted.preview == groups.preview && deleted.program[slot(three.id)].frame == two.frame);
-    CHECK(deleted.presets[0].layout[a.id] == two.id && deleted.presets[0].layout[b.id].isEmpty());
-    CHECK(deleted.presets[1].layout == Layout({{a.id, QString{}}}));
+    CHECK(deleted.preview == groups.preview && findCue(deleted.program, three.id)->frame == two.frame);
+    CHECK(deleted.presets[0].layout[a.id] == QStringList{two.id} &&
+          deleted.presets[0].layout[b.id].isEmpty());
+    CHECK(deleted.presets[1].layout == Layout({{a.id, QStringList{}}}));
     CHECK(!deleted.matches(deleted.presets[1].layout, deleted.program));
     deleted.take();
     Stack resumed;
@@ -52,20 +54,20 @@ int main() {
     resumed.layers[1].independent = false;
     resumed.recall(resumed.presets[2].layout);
     CHECK(visible(resumed.layers[1], resumed.preview).isEmpty());
-    groups.preview[c.id] = {four.id, true, {}};
+    groups.preview.prepend({four.id, {}});
     auto mixed = groups;
     mixed.layers[0].independent = true;
-    mixed.preview[b.id] = {three.id, true, {}};
-    mixed.program[c.id] = {four.id, true, {}};
-    mixed.presets.append({"Both", {{a.id, one.id}, {c.id, four.id}}});
-    mixed.presets.append({"Absent", {{b.id, QString{}}}});
+    mixed.preview.insert(1, {three.id, {}});
+    mixed.program.prepend({four.id, {}});
+    mixed.presets.append({"Both", {{a.id, {one.id}}, {c.id, {four.id}}}});
+    mixed.presets.append({"Absent", {{b.id, {}}}});
+    const auto live = mixed.program;
     CHECK(mixed.moveTiles({three.id, two.id, one.id}, 2, 1).isEmpty());
     const auto &dest = mixed.layers.at(2);
-    CHECK(visible(dest, mixed.preview) == QStringList{two.id});
-    CHECK(mixed.preview[c.id].frame.left == 15);
-    CHECK(visible(dest, mixed.program).size() == 2 && visible(dest, mixed.program).contains(one.id));
-    CHECK(!mixed.matches(mixed.presets.at(1).layout, mixed.program));
-    CHECK(mixed.presets[0].layout.value(c.id) == two.id && mixed.presets[1].layout.value(c.id) == four.id);
+    CHECK(visible(dest, mixed.preview) == QStringList({four.id, two.id, three.id}));
+    CHECK(findCue(mixed.preview, two.id)->frame.left == 15);
+    CHECK(mixed.program == live && mixed.matches(mixed.presets[1].layout, mixed.program));
+    CHECK(mixed.presets[0].layout.value(c.id) == QStringList({two.id, three.id}));
     CHECK(!mixed.presets[2].layout.contains(c.id));
     mixed.erase(c.id);
     CHECK(mixed.layers.size() == 3);
@@ -73,33 +75,48 @@ int main() {
     mixed.take();
     Stack returned;
     CHECK(returned.load(mixed.save()) && returned.save() == mixed.save());
-    CHECK(returned.memory().isEmpty() && returned.unsavableLane() == 1);
+    CHECK(returned.memory().value(c.id) == QStringList({four.id, one.id}) && returned.unsavableLane() < 0);
     returned.layers.last().independent = true;
-    returned.recall(returned.presets[1].layout);
-    CHECK(visible(returned.layers.last(), returned.preview).size() == 2);
+    returned.recall(returned.presets[0].layout);
+    CHECK(returned.preview == live);
     returned.layers.last().independent = false;
-    returned.recall(returned.presets[1].layout);
-    CHECK(returned.memory().value(c.id) == four.id);
+    returned.recall(returned.presets[0].layout);
+    auto multi = returned.memory();
+    CHECK(returned.matches(multi, returned.preview));
+    CHECK(returned.moveTiles({three.id}, 1, 0).isEmpty());
+    CHECK(returned.preview.first().choice == three.id && returned.preview.last().choice == two.id);
+    CHECK(returned.matches(multi, returned.preview));
+    returned.choose(returned.layers.last(), {});
+    returned.toggle(returned.layers.last(), two);
+    returned.toggle(returned.layers.last(), three);
+    CHECK(returned.matches(multi, returned.preview) && returned.preview.last().choice == two.id);
+    returned.toggle(returned.layers.last(), two);
+    CHECK(!returned.matches(multi, returned.preview) && returned.preview.size() == 1);
+    returned.recall(multi);
+    CHECK(returned.preview.last().choice == two.id);
+    CHECK(returned.removeTiles({three.id}).isEmpty());
+    CHECK(returned.presets[0].layout[c.id] == QStringList{two.id});
     auto inactive = groups;
     CHECK(inactive.moveTiles({one.id}, 2, 1).isEmpty());
     CHECK(inactive.preview == groups.preview && inactive.presets[0].layout == groups.presets[0].layout);
     CHECK(inactive.moveTiles({two.id}, 1, 0).isEmpty());
-    CHECK(inactive.presets.first().layout.value(b.id) == three.id);
-    CHECK(inactive.preview[b.id].choice == two.id);
+    CHECK(inactive.presets.first().layout.value(b.id) == QStringList({three.id, two.id}));
+    CHECK(inactive.preview.last().choice == two.id);
     auto held = groups;
     held.layers[2].independent = true;
     CHECK(held.moveTiles({two.id}, 2, 0).isEmpty());
     CHECK(held.presets[0].layout.contains(a.id) && held.presets[0].layout.value(a.id).isEmpty());
-    CHECK(held.presets[0].layout.value(c.id) == two.id &&
+    CHECK(held.presets[0].layout.value(c.id) == QStringList{two.id} &&
           !held.included(held.presets[0].layout).contains(c.id));
     groups.preview.clear();
     groups.recall(groups.presets.first().layout);
     CHECK(groups.moveTiles({two.id}, 2, 1).isEmpty());
-    CHECK(groups.preview.value(c.id).choice == two.id && !groups.preview.value(a.id).visible);
+    CHECK(groups.preview.first().choice == two.id &&
+          visible(groups.layers.first(), groups.preview).isEmpty());
     groups.preview.clear();
     groups.recall(groups.presets.first().layout);
-    CHECK(groups.preview[c.id].frame.left == 15 && groups.preview[b.id].choice == three.id);
-    CHECK(groups.program[a.id].choice == one.id && groups.layers.at(2).choices.last().source == one.source);
+    CHECK(groups.preview.first().frame.left == 15 && groups.preview.last().choice == three.id);
+    CHECK(groups.program.last().choice == one.id && groups.layers.at(2).choices.last().source == one.source);
     CHECK(groups.moveTiles({one.id}, 0, 1).isEmpty());
     Stack afterMove;
     CHECK(afterMove.load(groups.save()) && afterMove.save() == groups.save());
@@ -131,31 +148,31 @@ int main() {
     CHECK(migrated.load(legacy.save()) && migrated.memory() == legacy.memory());
     CHECK(migrated.order() == legacy.order() && !legacy.save().contains("Camera"));
     Stack framing;
-    CHECK(framing.load(R"json({"version":2,"layers":[],"sceneA":"legacy","preview":{
-        "camera":["shot",true,75,25,25,50,true]}})json",
+    CHECK(framing.load(R"json({"version":2,"layers":[{"id":"50caa712-96a4-47ef-ac7c-7e15f8914579",
+        "choices":[{"id":"3ab63f82-d8a0-4ff2-ab79-03af54037117"}]}],"sceneA":"legacy","preview":{
+        "50caa712-96a4-47ef-ac7c-7e15f8914579":["3ab63f82-d8a0-4ff2-ab79-03af54037117",true,75,25,25,50,true]}})json",
                        {1280, 720}));
-    Frame square = framing.preview.value("camera").frame;
+    Frame square = framing.preview.first().frame;
     CHECK(framing.scenes[0].isEmpty() && square.x == 960 && square.y == 180 && square.width == 320 &&
           square.height == 360 && square.clip && square.bounds == 3);
     title.choices = {{"First"}, {"Second"}};
     video.choices = {{"Input", uid()}};
     s.layers = {title, video};
-    s.preview[title.id] = {title.choices.first().id, true};
-    s.preview[video.id] = {video.choices.first().id, true};
-    CHECK(s.memory().isEmpty() && s.included({{video.id, video.choices.first().id}}).isEmpty());
+    s.preview = {{video.choices.first().id, {}}, {title.choices.first().id, {}}};
+    CHECK(s.memory().isEmpty() && s.included({{video.id, QStringList{video.choices.first().id}}}).isEmpty());
     s.layers.last().independent = false;
     CHECK(s.memory().size() == 1 && s.memory().contains(video.id));
     s.take();
     CHECK(s.fresh);
     s.reset();
     s.presets.append(Preset{"Wide", s.memory()});
-    s.preview[title.id].choice = title.choices.last().id;
-    s.preview[video.id].frame = {75, 28, -.25f, .44f, 31, 5, 3, 0, 320, 320, true, 20, 15, 8, 23, 4, 3, 1};
+    s.preview.last().choice = title.choices.last().id;
+    s.preview.first().frame = {75, 28, -.25f, .44f, 31, 5, 3, 0, 320, 320, true, 20, 15, 8, 23, 4, 3, 1};
 
     s.layers.swapItemsAt(0, 1);
     CHECK(s.programOrder != s.order());
-    CHECK(!s.program[video.id].frame.clip);
-    CHECK(s.program[title.id].choice == title.choices.first().id);
+    CHECK(!s.program.first().frame.clip);
+    CHECK(s.program.last().choice == title.choices.first().id);
     s.layers.first().collapsed = true;
     s.thumbnailScale = Stack::maxScale;
     Stack copy;
@@ -166,15 +183,27 @@ int main() {
     CHECK(oldRouting.load(s.save().replace("\"mediaAudio\":true", "\"mediaAudio\":false")));
     CHECK(!oldRouting.layers.first().choices.first().duplicate("Detail").nativeAudio);
     copy.recall(copy.presets.first().layout);
-    CHECK(!copy.preview[video.id].frame.clip);
+    CHECK(!(*findCue(copy.preview, video.choices.first().id)).frame.clip);
     copy.layers.first().choices.first().frame.left = 31;
     copy.recall(copy.presets.first().layout);
-    CHECK(copy.preview[video.id].frame.left == 31 && !copy.program[video.id].frame.left);
+    CHECK((*findCue(copy.preview, video.choices.first().id)).frame.left == 31 &&
+          !(*findCue(copy.program, video.choices.first().id)).frame.left);
     CHECK(copy.matches(copy.presets.first().layout, copy.preview));
     CHECK(copy.matches(copy.presets.first().layout, copy.program));
     auto v3 = QJsonDocument::fromJson(copy.save()).object();
     v3["version"] = 3;
-    auto saved = v3["program"].toObject();
+    QJsonObject saved{{video.id, QJsonArray{video.choices.first().id, true, Frame{}.encode()}}};
+    v3["program"] = saved;
+    v3["preview"] = saved;
+    auto v4 = v3;
+    v4["version"] = 4;
+    v4["presets"] = QJsonArray{QJsonObject{
+        {"name", "Legacy"}, {"layout", QJsonObject{{video.id, video.choices.first().id}, {title.id, ""}}}}};
+    Stack previous;
+    CHECK(previous.load(QJsonDocument(v4).toJson()));
+    CHECK(previous.matches(previous.presets.first().layout, previous.preview));
+    CHECK(previous.presets.first().layout.contains(title.id) &&
+          previous.presets.first().layout.value(title.id).isEmpty());
     auto cue = saved[video.id].toArray();
     auto frame = cue[2].toArray();
     frame[13] = 70;
@@ -189,15 +218,16 @@ int main() {
     auto detail = converted.layers.first().choices.last();
     CHECK(detail.name == "Input (Detail)" && detail.frame.right == 70 &&
           detail.source == video.choices.first().source);
-    CHECK(converted.presets.first().layout.value(video.id) == detail.id);
+    CHECK(converted.presets.first().layout.value(video.id) == QStringList{detail.id});
     converted.recall(converted.presets.first().layout);
-    CHECK(converted.preview[video.id].frame.right == 70 && !converted.program[video.id].frame.right);
+    CHECK(converted.preview.first().frame.right == 70 &&
+          !(*findCue(converted.program, video.choices.first().id)).frame.right);
     Stack reloaded;
     CHECK(reloaded.load(converted.save()) && reloaded.save() == converted.save());
     auto graphic = title.choices.first();
     CHECK(graphic.duplicate("Variant").asset() == graphic.id);
     CHECK(copy.layers.first().collapsed && copy.thumbnailScale == Stack::maxScale);
-    CHECK(copy.preview[title.id].choice == title.choices.last().id);
+    CHECK((*findCue(copy.preview, title.choices.last().id)).choice == title.choices.last().id);
     copy.reset();
     CHECK(copy.preview == s.program && copy.order() == s.programOrder);
     s.take();
@@ -205,7 +235,7 @@ int main() {
     s.reset();
     s.erase(video.id);
     CHECK(s.layers.size() == 2);
-    s.preview[video.id].visible = false;
+    s.choose(video, {});
     s.take();
     CHECK(s.fresh);
     s.reset();

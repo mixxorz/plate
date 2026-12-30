@@ -288,6 +288,13 @@ bool Reorder::eventFilter(QObject *object, QEvent *event) {
     bool drop = dragging && gesture != Marquee && row >= 0;
     bool modified = gesture == TileDrag && modifiers;
     bool consume = dragging || modified || gesture == LayerDrag || !qobject_cast<QAbstractButton *>(w);
+    if (!dragging && modified && !grid && modifiers == Qt::ShiftModifier) {
+        const auto id = key;
+        cancel();
+        if (body == scroll->widget() && surface.mix && surface.mix->route.preview == bank)
+            surface.cueTile(id, true);
+        return true;
+    }
     if (!dragging && (modified || (gesture == Marquee && consume)))
         click();
     if (dragging && gesture == Marquee) {

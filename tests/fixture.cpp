@@ -115,6 +115,7 @@ void testAudio(void *, size_t, audio_data *audio) {
     if (peak > 0.08)
         ++doubled;
 }
+std::atomic_bool quietMic{false};
 struct Tone {
     obs_source_t *source;
     uint64_t stamp = 0;
@@ -126,8 +127,13 @@ void tick(void *data, float) {
         t.stamp = now;
     while (t.stamp < now) {
         float pcm[480];
-        for (int i = 0; i < 480; ++i)
-            pcm[i] = .0625f * std::sin(i * .130899694f);
+        // Constant mic samples make the two independent inputs additive
+        // regardless of the audio block offsets on different machines.
+        if (!qstrcmp(obs_source_get_unversioned_id(t.source), "plate_mic"))
+            std::fill_n(pcm, 480, quietMic ? 0.f : .0625f);
+        else
+            for (int i = 0; i < 480; ++i)
+                pcm[i] = .0625f * std::sin(i * .130899694f);
         obs_source_audio a{};
         a.format = AUDIO_FORMAT_FLOAT_PLANAR;
         a.samples_per_sec = 48000;
@@ -694,7 +700,7 @@ void key(int code) {
     QApplication::sendEvent(target, &event);
     QApplication::processEvents();
 }
-void modifier(QAbstractButton *tile, Qt::KeyboardModifier mod) {
+void modifier(QAbstractButton *tile, Qt::KeyboardModifiers mod) {
     QApplication::setActiveWindow(window);
     auto p = tile->rect().center();
     for (auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
@@ -709,7 +715,7 @@ void editTiles() {
     duplicate(0, "Copy two");
     tile(0, "Field")->click();
     auto *first = tile(0, "Copy one"), *last = tile(0, "Copy two");
-    modifier(last, Qt::ShiftModifier);
+    modifier(last, Qt::ShiftModifier | Qt::ControlModifier);
     require(selected(first) && selected(last) && selected(tile(0, "Field")), "inclusive Shift range");
     modifier(first, Qt::ControlModifier);
     require(!selected(first) && selected(last), "toggle one tile");
@@ -1523,7 +1529,9 @@ void editGrid() {
     modifier(first, Qt::ControlModifier);
     modifier(third, Qt::ShiftModifier);
     modifier(second, Qt::ControlModifier);
-    require(selected(first) && !selected(second) && selected(third), "layout range and toggle");
+    require(selected(first) && !selected(second) && selected(third) && first->isChecked() &&
+                !second->isChecked() && third->isChecked(),
+            "layout range and toggle");
     key(Qt::Key_Escape);
     require(!selected(first) && !selected(third), "clear layout selection");
     pressed = third->parentWidget();
@@ -1557,15 +1565,37 @@ void editGrid() {
     obs->resizeDocks({layouts, layers}, {190, 540}, Qt::Horizontal);
     obs->resizeDocks({layers}, {405}, Qt::Vertical);
 }
+// Sample the actual meter painted on top of the thumbnail. The right
+// input is -24 dBFS (60% of the scale) and the left input is silent.
+void checkMeter(int row, QString name, bool silence = false) {
+    auto *strip = tile(row, name)->findChild<QWidget *>("audioMeter");
+    require(strip && strip->isVisible() && strip->width() == 9, "stereo meter for " + name);
+    auto im = strip->grab().toImage().scaled(strip->size());
+    auto lit = [&](int x) {
+        int n = 0;
+        for (int y = 0; y < im.height(); ++y) {
+            auto c = im.pixelColor(x, y);
+            if (c.green() > 150 && c.green() > c.red() + 60)
+                ++n;
+        }
+        return n;
+    };
+    float level = float(lit(6)) / (im.height() - 2);
+    blog(LOG_INFO, "[audio] %s meter L%d R%.2f", qPrintable(name), lit(2), level);
+    require(!lit(2) && std::abs(level - (silence ? 0.f : .6f)) < .08f, "source meter signal " + name);
+}
 // Global left, mic right. Both are native OBS inputs, only the mic is a tile.
 void audioTiles(int step = 0) {
     static int prior;
     const bool swap = qEnvironmentVariable("PLATE_AUDIO") == "on";
     if (step) {
-        const bool audible = (step >= 3 && step <= 5) || step == 7;
+        const bool audible = (step >= 3 && step <= 5) || step >= 7;
         const float peak = rightPeak;
         blog(LOG_INFO, "[audio] tiles %d peak %.5f global blocks %d", step, peak, int(sound) - prior);
-        require(std::abs(peak - (audible ? .03125f : 0.f)) < .002f && sound > prior + 4 && !doubled,
+        require(std::abs(peak - (step == 8 ? .0625f
+                                 : audible ? .03125f
+                                           : 0.f)) < .002f &&
+                    sound > prior + 4 && !doubled,
                 "mic and global levels");
     }
     switch (step) {
@@ -1629,7 +1659,15 @@ void audioTiles(int step = 0) {
     }
     case 2:
         require(tile(1, "Presenter")->accessibleName().contains("Used in Preview"), "mic recalled");
-        take(true, 250);
+        checkMeter(0, "Presenter");
+        checkMeter(1, "Presenter");
+        require(!tile(2, "Set")->findChild<QWidget *>("audioMeter"), "no meter on color source");
+        quietMic = true;
+        QTimer::singleShot(400, [] {
+            checkMeter(1, "Presenter", true);
+            quietMic = false;
+            take(true, 250);
+        });
         break;
     case 3:
         click("layout1");
@@ -1658,6 +1696,30 @@ void audioTiles(int step = 0) {
         take(true, 250);
         break;
     case 7: {
+        click("layout2");
+        OBSSourceAutoRelease guest = obs_source_create("plate_mic", "Guest", nullptr, nullptr);
+        obs_source_set_volume(guest, .5f);
+        enter("source", "Guest");
+        modifier(tile(0, "Presenter"), Qt::ShiftModifier);
+        enter("saveLayout", "Both");
+        click("layout0");
+        click("layout3");
+        for (auto name : {"Presenter", "Guest"})
+            require(tile(0, name)->accessibleName().contains("Used in Preview"), "multi-input recall");
+        take(true, 250);
+        break;
+    }
+    case 8:
+        checkMeter(0, "Guest");
+        screenshot("Plate-Meters");
+        click("layout2");
+        duplicate(0, "Second reference");
+        modifier(tile(0, "Presenter"), Qt::ShiftModifier);
+        take(true, 250);
+        break;
+    case 9: {
+        checkMeter(0, "Second reference");
+        checkMeter(0, "Presenter");
         {
             std::lock_guard guard(frameLock);
             require(!mismatch, "audio and layout edits leave video unchanged");
@@ -1668,7 +1730,7 @@ void audioTiles(int step = 0) {
     }
     }
     QTimer::singleShot(1550, [step] {
-        require(rightPeak <= .033f, "no doubled mic through transition");
+        require(rightPeak <= ((step == 7 || step == 8) ? .065f : .033f), "no doubled mic through transition");
         prior = sound;
         rightPeak = 0;
         QTimer::singleShot(480, [step] { audioTiles(step + 1); });
@@ -1719,6 +1781,9 @@ void audioStep(int step = 0) {
         require(!nativeBlocks, "no Preview audio");
         break;
     case 2: {
+        checkMeter(0, "Movie");
+        checkMeter(0, "Inset");
+        screenshot("Plate-Movie");
         const auto wide = sample("movie-wide");
         require(wide.pixelColor(45, 90).red() > 5, "wide movie on Program");
         {
@@ -1750,6 +1815,7 @@ void audioStep(int step = 0) {
         enter("source", "Capture");
         break;
     case 4:
+        checkMeter(0, "Capture");
         action(0, "include");
         click("layout0");
         break;
@@ -1941,28 +2007,52 @@ void movePair(bool swap, QString margin) {
         auto *blue = tile(1, "Blue");
         auto *red = widget<QToolButton>(id);
         require(red->accessibleName().contains("Used in Program") &&
-                    blue->accessibleName() == "Blue, Used in Program" &&
-                    !widget<QPushButton>("layout3")->accessibleName().contains("Matches"),
-                "both live tallies, arriving preview wins");
+                    blue->accessibleName().contains("Used in Program") &&
+                    blue->accessibleName().contains("Used in Preview") &&
+                    widget<QPushButton>("layout3")->accessibleName().contains("Matches Preview"),
+                "merged layout retains both shots");
         require(sample("pair-after-move") == pair, "move leaves Program alone");
+        click("clearLayer1");
+        modifier(tile(1, "Red"), Qt::ShiftModifier);
+        modifier(tile(1, "Blue"), Qt::ShiftModifier);
+        require(widget<QPushButton>("layout3")->accessibleName().contains("Matches Preview"),
+                "shift toggles both");
+        modifier(tile(1, "Blue"), Qt::ShiftModifier);
+        require(!tile(1, "Blue")->accessibleName().contains("Used in Preview") &&
+                    tile(1, "Red")->accessibleName().contains("Used in Preview"),
+                "shift hides only blue");
+        modifier(tile(1, "Blue"), Qt::ShiftModifier);
+        auto *layout = widget<QPushButton>("layout3");
+        layout->customContextMenuRequested(layout->rect().center());
+        auto *popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        require(popup && popup->actions().first()->text() == "Update from Preview", "update layout");
+        popup->hide();
+        popup->actions().first()->trigger();
+        beginDrag(tile(1, "Red"), tile(1, "Blue"), QPoint(-20, 0));
+        releaseDrag();
+        require(tile(1, "Red")->x() < tile(1, "Blue")->x() && sample("before-restack") == pair,
+                "reorder stays off air");
         take(true, 350);
         QTimer::singleShot(1600, [=] {
-            auto single = sample("single");
-            require(single.pixelColor(20, 90).blue() < 10 && single.pixelColor(280, 90).red() > 235,
-                    "moved tile taken alone");
+            auto covered = sample("covered");
+            require(covered.pixelColor(20, 90).blue() > 235 && covered.pixelColor(280, 90).blue() > 235,
+                    "rightmost blue covers red");
             require(widget<QToolButton>(id)->accessibleName().contains("Used in Preview") &&
-                        tile(1, "Blue")->accessibleName().contains("Used in Preview") == swap &&
-                        widget<QPushButton>("saveLayout")->isEnabled() != swap,
+                        tile(1, "Blue")->accessibleName().contains("Used in Preview") &&
+                        widget<QPushButton>("saveLayout")->isEnabled(),
                     "returned snapshot");
             take();
             QTimer::singleShot(1500, [=] {
-                require(sample("pair-back") == (swap ? pair : single), "exact take-back");
+                require(sample("pair-back") == (swap ? pair : covered), "exact take-back");
+                click("clearLayer1");
                 click("layout3");
                 require(tile(1, "Blue")->accessibleName().contains("Used in Preview") &&
-                            !widget<QToolButton>(id)->accessibleName().contains("Used in Preview") &&
+                            widget<QToolButton>(id)->accessibleName().contains("Used in Preview") &&
                             widget<QPushButton>("saveLayout")->isEnabled(),
-                        "destination kept in layout");
-                deletePair(swap, swap ? pair : single, margin);
+                        "both shots kept in layout");
+                beginDrag(tile(1, "Red"), tile(1, "Blue"), QPoint(20, 0));
+                releaseDrag();
+                deletePair(swap, swap ? pair : covered, margin);
             });
         });
     });
@@ -2215,8 +2305,13 @@ void start() {
                 click("layout0");
                 require(widget<QToolButton>("clearLayer0")->accessibleName().contains("Used in Preview"),
                         "restored Quiet layout");
+                click("layout3");
+                require(tile(0, "Presenter")->accessibleName().contains("Used in Preview") &&
+                            tile(0, "Guest")->accessibleName().contains("Used in Preview"),
+                        "restored pair");
                 click("layout2");
-                require(tile(0, "Presenter")->accessibleName().contains("Used in Preview"),
+                require(tile(0, "Presenter")->accessibleName().contains("Used in Preview") &&
+                            !tile(0, "Guest")->accessibleName().contains("Used in Preview"),
                         "restored mic selection");
                 mic = nullptr;
                 finish();

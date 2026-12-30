@@ -1,4 +1,5 @@
 #pragma once
+#include "meters.hpp"
 #include "monitor.hpp"
 #include <QAction>
 #include <QBoxLayout>
@@ -37,6 +38,7 @@ class Surface : public QObject {
     QSlider *thumbnailSize = nullptr;
     std::unique_ptr<Mixer> mix;
     std::unique_ptr<Monitor> monitor;
+    Meters meters;
     QByteArray unavailable;
     QTimer timer;
     Frames cache;
@@ -59,6 +61,7 @@ class Surface : public QObject {
     void removeLayouts(QSet<QString>);
     void removeTiles(QSet<QString> ids);
     void updatePicture(const Thumbnail &);
+    void cueTile(QString, bool toggle);
     void stage(const std::function<void(Stack &)> &);
     void editLayer(QString, const std::function<void(Layer &, Stack &)> &);
     void confirmRemoval(QString, std::function<void()>);

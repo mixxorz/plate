@@ -333,44 +333,39 @@ void Mixer::initialize() {
     sync();
     following = route.preview >= 0;
 }
-void Mixer::write(int index, const Bus &layout, const QStringList &order) {
+void Mixer::write(int index) {
+    const auto &layout = state.preview;
     auto target = scene(index);
     if (!target || obs_source_active(target) || route.program == index)
         return;
     QMap<QString, OBSSceneItem> existing;
-    QStringList previous;
     for (auto &it : items(target)) {
         auto id = key(it);
-        if (!id.isEmpty()) {
+        if (!id.isEmpty())
             existing.insert(id, it);
-            previous << id;
-        }
     }
     QStringList managed;
-    QMap<QString, int> owners;
-    for (auto it = order.crbegin(); it != order.crend(); ++it) {
-        int row = state.order().indexOf(*it);
-        if (row < 0)
-            continue;
-        auto &l = state.layers[row];
+    for (const auto &cue : layout)
+        managed << cue.choice;
+    for (auto &l : state.layers) {
         // A native swap can bring back an item deleted while live. Leave
-        // its native stacking slot alone until this lane is cued again.
+        // its slot in the snapshot until the operator replaces it.
         l.removed.removeIf([&](QMap<QString, QString>::iterator it) {
             const auto &id = it.key();
-            const auto cue = layout.value(slot(id));
-            if (!cue.visible)
-                return !state.program.value(slot(id)).visible;
+            const auto *cue = findCue(layout, id);
+            if (!cue)
+                return !findCue(state.program, id);
             if (auto item = existing.take(id)) {
-                if (!(capture(item) == cue.frame))
-                    apply(item, cue.frame);
+                if (!(capture(item) == cue->frame))
+                    apply(item, cue->frame);
                 if (!obs_sceneitem_visible(item))
                     obs_sceneitem_set_visible(item, true);
-            }
+            } else
+                managed.removeAll(id); // mirrorNative restores it when copying Program.
             return false;
         });
         for (const auto &c : std::as_const(l.choices)) {
-            const bool pinned = layout.contains(slot(c.id));
-            const auto cue = layout.value(pinned ? slot(c.id) : l.id);
+            const auto *cue = findCue(layout, c.id);
             auto source = visuals.value(c.id);
             auto item = existing.take(c.id);
             if (!source) {
@@ -391,31 +386,20 @@ void Mixer::write(int index, const Bus &layout, const QStringList &order) {
                 OBSDataAutoRelease d = obs_sceneitem_get_private_settings(item);
                 obs_data_set_string(d, "plate_choice", c.id.toUtf8());
             }
-            const auto &frame = cue.choice == c.id ? cue.frame : c.frame;
+            const auto &frame = cue ? cue->frame : c.frame;
             if (created || !(capture(item) == frame))
                 apply(item, frame);
-            bool show = cue.visible && cue.choice == c.id;
+            bool show = cue != nullptr;
             if (!show)
                 obs_sceneitem_select(item, false);
             if (obs_sceneitem_visible(item) != show)
                 obs_sceneitem_set_visible(item, show);
-            // Only visible layer choices determine stacking. Hidden items
-            // and returned snapshots keep their exact native OBS slots.
-            if (show && !pinned) {
-                managed << c.id;
-                owners[c.id] = row;
-                if (created)
-                    previous << c.id;
-            }
         }
     }
     importedFrames = nullptr;
     for (auto &i : existing)
         obs_sceneitem_remove(i);
-    previous.removeIf([&](const QString &id) { return !owners.contains(id); });
-    auto below = [&](const QString &a, const QString &b) { return owners.value(a) > owners.value(b); };
-    if ((previous.size() != managed.size() || !std::is_sorted(previous.cbegin(), previous.cend(), below)) &&
-        !arrange(target, managed))
+    if (managed.size() > 1 && !arrange(target, managed))
         error = "Cannot reconcile the Plate item order. Check OBS Sources.";
 }
 // Match the off-air bank after a Take. For explicit recovery, add only
@@ -435,7 +419,7 @@ void Mixer::mirrorNative(int bank, obs_source_t *out, bool missingOnly) {
         // If swap was switched off while Preview still held a removed
         // item, the editable copy needs that same input and private ID.
         const bool managed = !key(src).isEmpty();
-        const bool retained = managed && !visuals.contains(id) && state.program.value(slot(id)).visible;
+        const bool retained = managed && !visuals.contains(id) && findCue(state.program, id);
         if (managed && !retained && !existing.contains(id))
             continue;
         order << id;
@@ -483,6 +467,7 @@ bool Mixer::read(obs_source_t *s, Bus &layout, bool draft) {
     QMap<QString, QString> seen;
     QString problem;
     QStringList visibleItems;
+    layout.clear();
     QMap<QString, QString> owners;
     for (const auto &layer : state.layers) {
         for (const auto &c : layer.choices)
@@ -500,8 +485,10 @@ bool Mixer::read(obs_source_t *s, Bus &layout, bool draft) {
                 (visuals.contains(id) && visuals.value(id).Get() != src))
                 problem = "Conflicting Plate item. Undo the native change.";
             byId[id] = i;
-            if (obs_sceneitem_visible(i))
+            if (obs_sceneitem_visible(i)) {
                 visibleItems.prepend(id);
+                layout.append({id, capture(i)});
+            }
             continue;
         }
         auto nativeKey = itemId(i);
@@ -528,16 +515,7 @@ bool Mixer::read(obs_source_t *s, Bus &layout, bool draft) {
             nativeWarning = seen.size() == 1 ? "Independent OBS input: " + seen.first()
                                              : QString("%1 independent OBS inputs").arg(seen.size());
     }
-    layout.clear();
     for (auto &l : state.layers) {
-        int count = 0;
-        for (const auto &id : l.removed.keys())
-            if (visibleItems.contains(id)) {
-                layout[slot(id)] = {id, true, capture(byId.value(id))};
-                ++count;
-            }
-        for (const auto &c : std::as_const(l.choices))
-            count += visibleItems.contains(c.id);
         for (auto &c : l.choices) {
             auto i = byId.value(c.id);
             if (!i) {
@@ -545,9 +523,10 @@ bool Mixer::read(obs_source_t *s, Bus &layout, bool draft) {
                     problem = "Missing managed choice " + c.name + ". Undo the removal.";
                 continue;
             }
-            const auto frame = capture(i);
-            auto cue = old.value(slot(c.id), old.value(l.id));
             if (draft) {
+                const auto *current = findCue(layout, c.id);
+                const auto frame = current ? current->frame : capture(i);
+                const auto *cue = findCue(old, c.id);
                 // OBS preloads local media without presenting it until activation.
                 // Cue the first frame only. Active playback and monitored audio
                 // must never have their timing reset by a Preview edit.
@@ -562,37 +541,37 @@ bool Mixer::read(obs_source_t *s, Bus &layout, bool draft) {
                 c.pending = false;
                 // A swap can return a previous on-air framing of this same
                 // tile. Only an actual edit should change future recalls.
-                if (cue.choice != c.id || !(frame == cue.frame)) {
+                if (!cue || !(frame == cue->frame)) {
                     changed |= !(frame == c.frame);
                     c.frame = frame;
                 }
-            }
-            if (obs_sceneitem_visible(i)) {
-                // Native edits and swaps can return more than one item in
-                // a lane. Keep their individual transforms and native order.
-                bool pinned = count > 1 || old.contains(slot(c.id));
-                layout[pinned ? slot(c.id) : l.id] = {c.id, true, frame};
             }
         }
     }
     if (!problem.isEmpty())
         conflict = problem;
-    if (draft) {
-        if (problem.isEmpty()) {
-            // Only ordinary visible choices describe the lane order.
-            QStringList orderedLayers;
-            for (const auto &id : visibleItems)
-                if (!layout.contains(slot(id)))
-                    orderedLayers << owners.value(id);
-            auto order = state.order();
-            int index = 0;
-            for (auto &id : order)
-                if (orderedLayers.contains(id))
-                    id = orderedLayers.at(index++);
-            if (state.order() != order) {
-                state.restoreOrder(order);
-                changed = true;
+    if (draft && problem.isEmpty()) {
+        // An interleaved snapshot cannot be expressed as whole rows.
+        // Preserve the item order without inventing a new lane order.
+        QStringList orderedLayers;
+        for (const auto &id : visibleItems) {
+            auto layer = owners.value(id);
+            if (!orderedLayers.isEmpty() && orderedLayers.last() == layer)
+                continue;
+            if (orderedLayers.contains(layer)) {
+                orderedLayers.clear();
+                break;
             }
+            orderedLayers << layer;
+        }
+        auto order = state.order();
+        int index = 0;
+        for (auto &id : order)
+            if (orderedLayers.contains(id))
+                id = orderedLayers.at(index++);
+        if (state.order() != order) {
+            state.restoreOrder(order);
+            changed = true;
         }
     }
     return changed || old != layout;
@@ -812,14 +791,14 @@ bool Mixer::sync() {
                     obs_scene_from_source(pre),
                     [](void *data, obs_scene_t *) {
                         auto &m = *static_cast<Mixer *>(data);
-                        m.write(m.route.preview, m.state.preview, m.state.order());
+                        m.write(m.route.preview);
                     },
                     this);
             } else {
                 // With swap off, prepare an identical editable copy offscreen
                 // before routing Preview. Never replace an ordinary OBS scene.
                 state.reset();
-                write(spare, state.preview, state.order());
+                write(spare);
                 mirrorNative(spare, out);
                 if (route.preview == route.program) {
                     obs_frontend_set_current_preview_scene(scene(spare));
@@ -873,7 +852,7 @@ void Mixer::setup() {
         state.reset();
     if (create) {
         resolveInputs();
-        write(1 - state.live, state.preview, state.order());
+        write(1 - state.live);
     }
     obs_frontend_set_current_preview_scene(scene(1 - state.live));
     sync();
@@ -885,7 +864,7 @@ bool Mixer::stage(const std::function<void(Stack &)> &edit) {
     error.clear();
     edit(state);
     resolveInputs();
-    write(route.preview, state.preview, state.order());
+    write(route.preview);
     sync();
     return true;
 }

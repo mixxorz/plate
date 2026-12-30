@@ -42,24 +42,20 @@ struct Layer {
     bool collapsed = false;
     // Native scene items may outlive the tile on a bus. Keep just the tally labels.
     QMap<QString, QString> removed; // tile ID to caption
+    bool owns(const QString &id) const { return find(id) || removed.contains(id); }
     const Choice *find(const QString &key) const;
 };
 struct Cue {
     QString choice;
-    bool visible = false;
     Frame frame;
-    bool operator==(const Cue &other) const {
-        return choice == other.choice && visible == other.visible && frame == other.frame;
-    }
+    bool operator==(const Cue &other) const { return choice == other.choice && frame == other.frame; }
 };
-// Preview and Program retain independent live item snapshots. Layouts only
-// select tiles. An empty ID means off, an absent layer means leave it alone.
-using Bus = QMap<QString, Cue>;
-// Normally a cue is keyed by layer. A live tile moved out of its lane
-// keeps its own native scene slot until that lane is explicitly cued.
-inline QString slot(const QString &id) { return "tile:" + id; }
+// Visible native items, bottom first. A Take can return an earlier stacking order.
+using Bus = QList<Cue>;
+const Cue *findCue(const Bus &, const QString &);
 QStringList visible(const Layer &, const Bus &);
-using Layout = QMap<QString, QString>;
+// An empty list explicitly clears a lane. An omitted lane stays unchanged.
+using Layout = QMap<QString, QStringList>;
 struct Preset {
     QString name;
     Layout layout;
@@ -80,7 +76,9 @@ struct Stack {
     void take();
     void reset();
     void restoreOrder(const QStringList &);
-    void choose(const Layer &, Cue);
+    void choose(const Layer &, const QStringList &);
+    void toggle(const Layer &, const Choice &);
+    void restack(const Layer *only = nullptr);
     int unsavableLane() const;
     Layout memory() const;
     bool matches(const Layout &, const Bus &) const;

@@ -472,6 +472,8 @@ Surface::~Surface() {
     delete mode.data();
 }
 void Surface::detach() {
+    meters.begin();
+    meters.end();
     selection.clear();
     anchor.clear();
     gestures = nullptr;
@@ -635,6 +637,22 @@ void Surface::editLayer(QString id, const std::function<void(Layer &, Stack &)> 
                 edit(l, s);
     });
 }
+void Surface::cueTile(QString id, bool toggle) {
+    selection = {id};
+    anchor = id;
+    stage([&](Stack &s) {
+        for (const auto &l : std::as_const(s.layers))
+            if (const auto *tile = l.find(id)) {
+                if (toggle)
+                    s.toggle(l, *tile);
+                else
+                    s.choose(l, {id});
+                break;
+            }
+    });
+    if (mix && findCue(mix->state.preview, id))
+        mix->select(id);
+}
 void Surface::reorder(int bank, int from, int row, int gap) {
     if (!mix)
         return;
@@ -644,7 +662,10 @@ void Surface::reorder(int bank, int from, int row, int gap) {
         return;
     }
     if (from >= 0) {
-        stage([=](Stack &s) { s.layers.move(from, row); });
+        stage([=](Stack &s) {
+            s.layers.move(from, row);
+            s.restack();
+        });
     } else {
         auto next = mix->state;
         message = next.moveTiles(selection, row, gap);
@@ -652,11 +673,7 @@ void Surface::reorder(int bank, int from, int row, int gap) {
             draw();
             return;
         }
-        const auto &dest = mix->state.layers.at(row);
-        bool within = std::all_of(selection.cbegin(), selection.cend(),
-                                  [&](const QString &id) { return dest.find(id); });
-        if (within) {
-            // Only the display order changed. Preserve the native scene selection.
+        if (next.preview == mix->state.preview) {
             mix->state = next;
             draw();
         } else
@@ -674,10 +691,12 @@ void Surface::removeTiles(QSet<QString> ids) {
                 question = "Remove tile “" + tile->name + "”?";
     const auto &presets = mix->state.presets;
     if (std::any_of(presets.begin(), presets.end(), [&](const Preset &p) {
-            return std::any_of(p.layout.begin(), p.layout.end(),
-                               [&](const QString &id) { return ids.contains(id); });
+            return std::any_of(p.layout.begin(), p.layout.end(), [&](const QStringList &saved) {
+                return std::any_of(saved.begin(), saved.end(),
+                                   [&](const QString &id) { return ids.contains(id); });
+            });
         }))
-        question += " Saved layouts will clear the affected selections.";
+        question += " Saved layouts will drop these tiles.";
     confirmRemoval(question + " This cannot be undone.",
                    [this, ids] { stage([&](Stack &s) { mix->error = s.removeTiles(ids); }); });
 }
@@ -746,7 +765,9 @@ void Surface::draw() {
         if (!enabled)
             hint = "Start in Plate Layers.";
         else if (blocked >= 0)
-            hint = QString("Choose a tile or clear layer %1 before saving a layout.").arg(blocked + 1);
+            hint =
+                QString("A removed tile is still in Preview. Choose a tile or clear layer %1 before saving.")
+                    .arg(blocked + 1);
         else if (!hasLayers && !held)
             hint = "Add sources in Plate Layers, then save Preview as a layout.";
         else if (!hasLayers)
@@ -797,6 +818,7 @@ void Surface::draw() {
     auto *preview = bus(s, r.preview), *program = bus(s, r.program);
     const auto &draft = s.fresh ? s.program : s.preview;
     auto *body = rows->parentWidget();
+    meters.begin();
     if (enabled)
         gestures = new Reorder(*this, body);
     else {
@@ -886,9 +908,11 @@ void Surface::draw() {
             btn->setObjectName(QString("shot%1_%2").arg(row).arg(choice.id));
 
             auto *picture = tileFace(btn, choice.name, s.thumbnailScale);
+            if (choice.nativeAudio)
+                meters.bind(mix->choices().value(choice.id), picture);
             if (auto source = mix->choices().value(choice.id); source && !hasVideo(source)) {
                 picture->setPixmap(audioIcon(picture->size()));
-                btn->setAccessibleDescription("Audio only.");
+                btn->setAccessibleDescription("Audio only. Meter shows input level.");
             } else {
                 thumbnails.append({key, choice.id, picture});
                 updatePicture(thumbnails.last());
@@ -896,16 +920,7 @@ void Surface::draw() {
             if (gestures)
                 gestures->tile(choice.id, btn);
             line->addWidget(btn);
-            connect(btn, &QToolButton::clicked, this, [this, id, choiceId = choice.id] {
-                selection = {choiceId};
-                anchor = choiceId;
-                editLayer(id, [&](Layer &l, Stack &s) {
-                    if (auto *ch = l.find(choiceId))
-                        s.choose(l, {ch->id, true, ch->frame});
-                });
-                if (mix)
-                    mix->select(choiceId);
-            });
+            connect(btn, &QToolButton::clicked, this, [this, key = choice.id] { cueTile(key, false); });
             btn->setContextMenuPolicy(Qt::CustomContextMenu);
             connect(btn, &QWidget::customContextMenuRequested, this,
                     [=, key = choice.id](QPoint pt) { tileMenu(id, btn->mapToGlobal(pt), key); });
@@ -924,6 +939,7 @@ void Surface::draw() {
             gestures->tail(tail, add);
         line->addWidget(tail, 1);
     }
+    meters.end();
     layers.scroll->setWidget(body);
     if (gestures) {
         gestures->restore();
@@ -1087,7 +1103,7 @@ void Surface::tileMenu(QString id, QPoint point, QString choice) {
                             auto copy = base->duplicate(n);
                             l.choices << copy;
                             l.collapsed = false;
-                            s.choose(l, {copy.id, true, copy.frame});
+                            s.choose(l, {copy.id});
                         }
                     });
                     selectNewTile(id);
@@ -1319,16 +1335,19 @@ void Surface::addChoice(QString id, Choice c) {
         anchor.clear();
         l.choices << c;
         l.collapsed = false;
-        s.choose(l, {c.id, true, c.frame});
+        s.choose(l, {c.id});
     });
     selectNewTile(id);
 }
 void Surface::selectNewTile(const QString &layer) {
     if (!mix || !mix->editable())
         return;
-    auto choice = mix->state.preview.value(layer).choice;
+    const auto row = mix->state.order().indexOf(layer);
+    if (row < 0)
+        return;
+    const auto choice = visible(mix->state.layers.at(row), mix->state.preview).value(0);
     mix->select(choice);
-    reveal(layers.scroll, QString("shot%1_%2").arg(mix->state.order().indexOf(layer)).arg(choice));
+    reveal(layers.scroll, QString("shot%1_%2").arg(row).arg(choice));
 }
 void Surface::dropFiles(const QStringList &paths, const QPoint &pos) {
     QString target;

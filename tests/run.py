@@ -158,13 +158,21 @@ def check(root, cmd, cwd, env, data):
             same_source = [c for l in layers for c in l["choices"]
                            if c["source"] == matches[0]["uuid"]]
             assert len(same_source) == 2 and same_source[0]["frame"] != same_source[1]["frame"]
-        assert all(isinstance(tile, str) for p in stack["presets"] for tile in p["layout"].values())
+        assert all(isinstance(tile, list) for p in stack["presets"] for tile in p["layout"].values())
 
-        # Reopen a named collection from the previous build. Only the obsolete
-        # names should disappear. Saved layouts still reference the same tiles.
+        # Reopen a v4 collection. Single choices and explicit clears must
+        # survive as lists, with the same tile IDs and no legacy names.
         ids = [(row["id"], [c["id"] for c in row["choices"]]) for row in layers]
         if not launch:
             original = ids, stack["presets"]
+            stack["version"] = 4
+            owner = {c["id"]: row["id"] for row in layers for c in row["choices"]}
+            for bus in ("preview", "program"):
+                stack[bus] = {owner[k]: [k, True, frame] for k, frame in stack[bus]}
+            stack["presets"] = [
+                dict(p, layout={k: v[0] if v else "" for k, v in p["layout"].items()})
+                for p in stack["presets"]
+            ]
             for row in layers:
                 row["name"] = "Legacy layer"
             stack["fallback"] = next(s["uuid"] for s in saved["sources"] if s["name"] == "Rehearsal")
@@ -191,7 +199,7 @@ def check(root, cmd, cwd, env, data):
         saved = json.loads((root / "basic/scenes/Rehearsal.json").read_text())
         mic, = [s for s in saved["sources"] if s["name"] == "Presenter"]
         stack = json.loads(saved["modules"]["plate"])
-        assert [p["name"] for p in stack["presets"]] == ["Quiet", "Mic", "Return"]
+        assert [p["name"] for p in stack["presets"]] == ["Quiet", "Mic", "Return", "Both"]
         assert stack["layers"][0]["choices"][0]["source"] == mic["uuid"]
         assert mic["volume"] == 0.5
         if flag == "off":
@@ -202,7 +210,7 @@ def check(root, cmd, cwd, env, data):
         assert not any(s["name"] == "Red" for s in saved["sources"])
         stack = json.loads(saved["modules"]["plate"])
         assert all(not layer.get("removed") for layer in stack["layers"])
-        assert list(stack["presets"][-1]["layout"].values()) == [""]
+        assert list(stack["presets"][-1]["layout"].values()) == [[]]
 
 
 if __name__ == "__main__":
