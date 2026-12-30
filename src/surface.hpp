@@ -43,8 +43,7 @@ class Surface : public QObject {
     QTimer timer;
     Frames cache;
     struct Thumbnail {
-        QString key;
-        QString choice;
+        QStringList keys, choices;
         QLabel *picture;
     };
     QList<Thumbnail> thumbnails;
@@ -56,7 +55,7 @@ class Surface : public QObject {
     Panel panel(QString);
     void poll();
     void draw();
-    void reorder(int bank, int from, int row, int gap);
+    void reorder(int bank, int from, int row, int gap, QString into);
     void reorderLayouts(int bank, int gap);
     void removeLayouts(QSet<QString>);
     void removeTiles(QSet<QString> ids);
@@ -68,6 +67,8 @@ class Surface : public QObject {
     void ask(QString, QString, std::function<void(QString)>);
     void sourceMenu(QString, QPoint);
     void layerMenu(QString, QPoint);
+    void groupMenu(QString, QPoint, QString);
+    void changeLane(QString, const std::function<void(Layer &)> &);
     void tileMenu(QString, QPoint, QString);
     void presetMenu(int, QPoint);
     void addChoice(QString, Choice);

@@ -24,6 +24,24 @@ int main() {
     groups.preview = {{two.id, two.frame}};
     groups.presets.append(
         {"Split", {{a.id, QStringList{two.id}}, {b.id, QStringList{three.id}}, {c.id, QStringList{}}}});
+    auto grouped = groups;
+    CHECK(grouped.layers[0].canGroup({one.id, two.id}));
+    CHECK(!grouped.layers[0].canGroup({one.id, three.id}));
+    TileGroup pair{"Pair", {one.id, two.id}};
+    grouped.layers[0].groups << pair;
+    grouped.layers[0].color = "#116633";
+    CHECK(grouped.leaves({pair.id, two.id}) == QSet<QString>({one.id, two.id}));
+    CHECK(!grouped.layers[0].canGroup({one.id, two.id}));
+    Stack savedGroup;
+    CHECK(savedGroup.load(grouped.save()) && savedGroup.save() == grouped.save());
+    CHECK(grouped.moveTiles({pair.id}, 1, 1).isEmpty());
+    CHECK(grouped.layers[0].groups.isEmpty() && grouped.layers[1].group(two.id)->id == pair.id);
+    CHECK(grouped.program == groups.program && grouped.preview == groups.preview);
+    CHECK(grouped.layers[0].color == "#116633" && grouped.layers[1].color.isEmpty());
+    CHECK(grouped.moveTiles({two.id}, 1, 1, pair.id).isEmpty());
+    CHECK(grouped.layers[1].groups.first().members == QStringList({two.id, one.id}));
+    CHECK(grouped.removeTiles({one.id}).isEmpty() && grouped.layers[1].groups.isEmpty());
+    CHECK(grouped.program == groups.program && grouped.preview == groups.preview);
     auto unchanged = groups.save();
     CHECK(!groups.moveTiles({one.id, uid()}, 2, 0).isEmpty());
     CHECK(!groups.moveTiles({one.id}, 2, 3).isEmpty());
@@ -87,10 +105,10 @@ int main() {
     CHECK(returned.preview.first().choice == three.id && returned.preview.last().choice == two.id);
     CHECK(returned.matches(multi, returned.preview));
     returned.choose(returned.layers.last(), {});
-    returned.toggle(returned.layers.last(), two);
-    returned.toggle(returned.layers.last(), three);
+    returned.toggle(returned.layers.last(), {two.id});
+    returned.toggle(returned.layers.last(), {three.id});
     CHECK(returned.matches(multi, returned.preview) && returned.preview.last().choice == two.id);
-    returned.toggle(returned.layers.last(), two);
+    returned.toggle(returned.layers.last(), {two.id});
     CHECK(!returned.matches(multi, returned.preview) && returned.preview.size() == 1);
     returned.recall(multi);
     CHECK(returned.preview.last().choice == two.id);

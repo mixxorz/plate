@@ -44,9 +44,9 @@ void Reorder::lane(QWidget *w) {
     w->installEventFilter(this);
     w->setCursor(Qt::OpenHandCursor);
 }
-void Reorder::tile(const QString &id, QAbstractButton *w) {
+void Reorder::tile(const QString &id, QAbstractButton *w, int index, int after, QString parent, bool group) {
     w->setCheckable(true);
-    rows.last().tiles.append({id, w, w->accessibleDescription()});
+    rows.last().tiles.append({id, w, w->accessibleDescription(), index, after, parent, group});
     w->installEventFilter(this);
 }
 void Reorder::tail(QWidget *w, QWidget *add) {
@@ -58,7 +58,8 @@ void Reorder::restore() {
     QSet<QString> visible;
     for (const auto &lane : rows)
         for (const auto &tile : lane.tiles)
-            visible.insert(tile.id);
+            if (tile.exposed(body))
+                visible.insert(tile.id);
     if (!visible.contains(anchor))
         anchor.clear();
     select(selection & visible);
@@ -81,7 +82,8 @@ void Reorder::click() {
         QStringList order;
         for (const auto &lane : rows)
             for (const auto &tile : lane.tiles)
-                order << tile.id;
+                if (tile.exposed(body))
+                    order << tile.id;
         if (anchor.isEmpty())
             anchor = key;
         auto first = order.indexOf(anchor), last = order.indexOf(key);
@@ -107,7 +109,7 @@ void Reorder::track() {
         auto ids = modifiers ? original : QSet<QString>{};
         for (const auto &lane : rows)
             for (const auto &tile : lane.tiles)
-                if (box.intersects(tile.bounds(body))) {
+                if (tile.exposed(body) && box.intersects(tile.bounds(body))) {
                     if ((modifiers & Qt::ControlModifier) && original.contains(tile.id))
                         ids.remove(tile.id);
                     else
@@ -162,18 +164,36 @@ void Reorder::track() {
             const auto &lane = rows.at(i);
             if (!lane.tail)
                 continue;
-            auto rect = (lane.tiles.isEmpty() ? lane.tail : lane.tiles.first().button)->geometry();
+            auto rect = lane.tiles.isEmpty() ? lane.tail->geometry() : lane.tiles.first().bounds(body);
             if (p.y() < rect.top() || p.y() > rect.bottom() || p.x() < rect.left() - 3)
                 continue;
             row = i;
             gap = 0;
+            into.clear();
             int x = rect.left() - 3;
+            bool unit = false;
+            for (const auto &source : rows)
+                for (const auto &t : source.tiles)
+                    unit |= t.group && selection.contains(t.id);
             for (const auto &tile : lane.tiles) {
-                auto r = tile.button->geometry();
-                if (p.x() < r.center().x())
+                if (!tile.exposed(body) || (unit && !tile.parent.isEmpty()))
+                    continue;
+                auto r = tile.bounds(body);
+                if (unit && tile.group)
+                    r.setRight(tile.button->parentWidget()->geometry().right());
+                if (p.x() < r.center().x()) {
+                    if (!tile.parent.isEmpty()) {
+                        into = tile.parent;
+                        gap = tile.index;
+                        x = r.left() - 3;
+                    }
                     break;
+                }
                 x = r.right() + 1;
-                ++gap;
+                gap = tile.after;
+                into = tile.parent;
+                if (!into.isEmpty() && p.x() > r.right() + 3)
+                    into.clear();
             }
             marker->setGeometry(qBound(visible.left(), x, visible.right() - 2), rect.top(), 3, rect.height());
             break;
@@ -311,7 +331,7 @@ bool Reorder::eventFilter(QObject *object, QEvent *event) {
         if (grid)
             surface.reorderLayouts(bank, gap);
         else
-            surface.reorder(bank, gesture == LayerDrag ? from : -1, row, gap);
+            surface.reorder(bank, gesture == LayerDrag ? from : -1, row, gap, into);
     }
     return consume;
 }

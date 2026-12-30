@@ -27,11 +27,11 @@ class Strip : public QWidget {
     }
 
   public:
-    explicit Strip(QWidget *picture) : QWidget(picture) {
+    Strip(QWidget *picture, int column) : QWidget(picture) {
         setAttribute(Qt::WA_TransparentForMouseEvents);
         setObjectName("audioMeter");
         setAccessibleName("Audio input level");
-        move(2, 2);
+        move(2 + column * 10, 2);
         resize(5, picture->height() - 4);
     }
     void display(int channels, bool mute, const float *db) {
@@ -120,13 +120,13 @@ void Meters::begin() {
     for (auto &input : inputs)
         input.second->views.clear();
 }
-void Meters::bind(obs_source_t *src, QWidget *picture) {
+void Meters::bind(obs_source_t *src, QWidget *picture, int column) {
     if (!src || !(obs_source_get_output_flags(src) & OBS_SOURCE_AUDIO))
         return;
     auto &input = inputs[src];
     if (!input)
         input = std::make_unique<Input>(src);
-    input->views << new Strip(picture);
+    input->views << new Strip(picture, column);
 }
 void Meters::end() {
     for (auto it = inputs.begin(); it != inputs.end();)

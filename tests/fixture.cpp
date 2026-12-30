@@ -2,6 +2,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
+#include <QColorDialog>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -708,6 +709,33 @@ void modifier(QAbstractButton *tile, Qt::KeyboardModifiers mod) {
                       type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, mod);
         QApplication::sendEvent(tile, &e);
     }
+}
+QToolButton *groupButton(int row) {
+    QApplication::processEvents();
+    for (auto *b : layers->findChildren<QToolButton *>())
+        if (b->isVisible() && b->objectName().startsWith("group" + QString::number(row) + "_"))
+            return b;
+    require(false, "missing group");
+    return nullptr;
+}
+void option(QToolButton *button, QString key) {
+    button->customContextMenuRequested(button->rect().center());
+    auto *m = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+    auto *a = m ? m->findChild<QAction *>(key) : nullptr;
+    require(a && a->isEnabled(), "tile option " + key);
+    m->hide();
+    a->trigger();
+}
+void makeGroup(int row, QString a, QString b, QString name) {
+    tile(row, a)->setFocus();
+    key(Qt::Key_Escape);
+    modifier(tile(row, a), Qt::ControlModifier);
+    modifier(tile(row, b), Qt::ControlModifier);
+    option(tile(row, b), "groupTiles");
+    auto *d = dialog<QInputDialog>();
+    d->setTextValue(name);
+    static_cast<QDialog *>(d)->accept();
+    require(groupButton(row)->accessibleName().startsWith(name), "group created");
 }
 void editTiles() {
     widget<QSlider>("thumbnailSize")->setValue(4);
@@ -1720,6 +1748,13 @@ void audioTiles(int step = 0) {
     case 9: {
         checkMeter(0, "Second reference");
         checkMeter(0, "Presenter");
+        makeGroup(0, "Presenter", "Second reference", "Host");
+        auto *group = groupButton(0);
+        require(group->findChildren<QWidget *>("audioMeter").size() == 1 &&
+                    group->accessibleName().contains("Program"),
+                "one input meter in group");
+        click("layout2");
+        require(groupButton(0)->accessibleName().contains("Preview 1 of 2"), "older partial recall");
         {
             std::lock_guard guard(frameLock);
             require(!mismatch, "audio and layout edits leave video unchanged");
@@ -2028,31 +2063,49 @@ void movePair(bool swap, QString margin) {
         require(popup && popup->actions().first()->text() == "Update from Preview", "update layout");
         popup->hide();
         popup->actions().first()->trigger();
-        beginDrag(tile(1, "Red"), tile(1, "Blue"), QPoint(-20, 0));
-        releaseDrag();
-        require(tile(1, "Red")->x() < tile(1, "Blue")->x() && sample("before-restack") == pair,
-                "reorder stays off air");
-        take(true, 350);
-        QTimer::singleShot(1600, [=] {
-            auto covered = sample("covered");
-            require(covered.pixelColor(20, 90).blue() > 235 && covered.pixelColor(280, 90).blue() > 235,
-                    "rightmost blue covers red");
-            require(widget<QToolButton>(id)->accessibleName().contains("Used in Preview") &&
-                        tile(1, "Blue")->accessibleName().contains("Used in Preview") &&
-                        widget<QPushButton>("saveLayout")->isEnabled(),
-                    "returned snapshot");
-            take();
-            QTimer::singleShot(1500, [=] {
-                require(sample("pair-back") == (swap ? pair : covered), "exact take-back");
-                click("clearLayer1");
-                click("layout3");
-                require(tile(1, "Blue")->accessibleName().contains("Used in Preview") &&
-                            widget<QToolButton>(id)->accessibleName().contains("Used in Preview") &&
+        makeGroup(1, "Red", "Blue", "Pair");
+        auto image = groupButton(1)->findChild<QLabel *>("canvas")->pixmap().toImage().scaled(320, 180);
+        require(image.pixelColor(20, 90).blue() > 230 && image.pixelColor(280, 90).red() > 230,
+                "group shows bounded red over blue");
+        modifier(groupButton(1), Qt::ShiftModifier);
+        require(widget<QToolButton>("clearLayer1")->accessibleName().contains("Used in Preview"),
+                "toggle whole group off");
+        groupButton(1)->click();
+        require(widget<QPushButton>("layout3")->accessibleName().contains("Matches Preview"),
+                "cue whole group");
+        click("expandGroup");
+        QTimer::singleShot(400, [=] {
+            tile(1, "Red")->click();
+            require(tile(1, "Blue")->accessibleName().contains("Used in Preview"),
+                    "child selects without replacing group");
+            beginDrag(tile(1, "Red"), tile(1, "Blue"), QPoint(-20, 0));
+            releaseDrag();
+            require(tile(1, "Red")->x() < tile(1, "Blue")->x() && sample("before-restack") == pair,
+                    "group reorder stays off air");
+            take(true, 350);
+            QTimer::singleShot(1600, [=] {
+                auto covered = sample("covered");
+                require(covered.pixelColor(20, 90).blue() > 235 && covered.pixelColor(280, 90).blue() > 235,
+                        "rightmost blue covers red");
+                require(widget<QToolButton>(id)->accessibleName().contains("Used in Preview") &&
+                            tile(1, "Blue")->accessibleName().contains("Used in Preview") &&
                             widget<QPushButton>("saveLayout")->isEnabled(),
-                        "both shots kept in layout");
-                beginDrag(tile(1, "Red"), tile(1, "Blue"), QPoint(20, 0));
-                releaseDrag();
-                deletePair(swap, swap ? pair : covered, margin);
+                        "returned snapshot");
+                take();
+                QTimer::singleShot(1500, [=] {
+                    require(sample("pair-back") == (swap ? pair : covered), "exact take-back");
+                    click("clearLayer1");
+                    click("layout3");
+                    require(tile(1, "Blue")->accessibleName().contains("Used in Preview") &&
+                                widget<QToolButton>(id)->accessibleName().contains("Used in Preview") &&
+                                widget<QPushButton>("saveLayout")->isEnabled(),
+                            "both shots kept in layout");
+                    option(groupButton(1), "ungroup");
+                    tile(1, "Red")->click(); // Ungroup leaves both selected for editing.
+                    beginDrag(tile(1, "Red"), tile(1, "Blue"), QPoint(20, 0));
+                    releaseDrag();
+                    deletePair(swap, swap ? pair : covered, margin);
+                });
             });
         });
     });
@@ -2297,6 +2350,8 @@ void start() {
         if (qEnvironmentVariable("PLATE_AUDIO") == "reload") {
             showDocks();
             QTimer::singleShot(2200, [] {
+                require(groupButton(0)->accessibleName().startsWith("Host"), "group name restored");
+                option(groupButton(0), "ungroup");
                 OBSSourceAutoRelease mic = obs_get_source_by_name("Presenter");
                 require(mic && obs_source_get_volume(mic) == .5f && std::abs(rightPeak - .03125f) < .002f &&
                             tile(0, "Presenter")->accessibleName().contains("Used in Program") &&

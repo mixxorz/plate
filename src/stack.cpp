@@ -18,6 +18,36 @@ const Choice *Layer::find(const QString &key) const {
             return &c;
     return nullptr;
 }
+const TileGroup *Layer::group(const QString &key) const {
+    for (const auto &g : groups)
+        if (g.id == key || g.members.contains(key))
+            return &g;
+    return nullptr;
+}
+bool Layer::canGroup(const QSet<QString> &ids) const {
+    return ids.size() > 1 &&
+           std::all_of(ids.begin(), ids.end(), [&](const QString &id) { return find(id) && !group(id); });
+}
+// The catalog is the only stacking order. A group holds references, never
+// a second copy of its tiles or of their framing.
+void Layer::syncGroups() {
+    for (auto &g : groups) {
+        QStringList sorted;
+        for (const auto &c : std::as_const(choices))
+            if (g.members.contains(c.id))
+                sorted << c.id;
+        g.members = sorted;
+    }
+    groups.removeIf([](const TileGroup &g) { return g.members.size() < 2; });
+}
+QSet<QString> Stack::leaves(QSet<QString> ids) const {
+    for (const auto &l : layers)
+        for (const auto &g : l.groups)
+            if (ids.remove(g.id))
+                for (const auto &id : g.members)
+                    ids.insert(id);
+    return ids;
+}
 QStringList Stack::order() const {
     QStringList ids;
     for (auto &l : layers)
@@ -102,9 +132,15 @@ void Stack::choose(const Layer &l, const QStringList &ids) {
     if (!ids.isEmpty())
         restack(&l);
 }
-void Stack::toggle(const Layer &l, const Choice &tile) {
-    if (!preview.removeIf([&](const Cue &cue) { return tile.id == cue.choice; }))
-        preview.append({tile.id, tile.frame});
+void Stack::toggle(const Layer &l, const QStringList &ids) {
+    const bool all =
+        std::all_of(ids.begin(), ids.end(), [&](const QString &id) { return findCue(preview, id); });
+    if (all)
+        preview.removeIf([&](const Cue &cue) { return ids.contains(cue.choice); });
+    else
+        for (const auto &id : ids)
+            if (auto *tile = l.find(id); tile && !findCue(preview, id))
+                preview.append({id, tile->frame});
     restack(&l);
 }
 int Stack::unsavableLane() const {
@@ -155,7 +191,8 @@ void Stack::recall(const Layout &m) {
 }
 // A gap is measured before removing the original tiles. Gather in display
 // order, regardless of the order in which the operator selected them.
-QString Stack::moveTiles(const QSet<QString> &ids, int row, int gap) {
+QString Stack::moveTiles(const QSet<QString> &selected, int row, int gap, const QString &into) {
+    const auto ids = leaves(selected);
     if (row < 0 || row >= layers.size() || layers.at(row).collapsed || gap < 0 ||
         gap > layers.at(row).choices.size())
         return "Drop on an expanded layer.";
@@ -175,6 +212,23 @@ QString Stack::moveTiles(const QSet<QString> &ids, int row, int gap) {
     if (moving.size() != ids.size())
         return "Selection changed. Select the tiles again.";
 
+    QList<TileGroup> movingGroups;
+    for (auto &l : layers)
+        l.groups.removeIf([&](const TileGroup &g) {
+            if (!selected.contains(g.id))
+                return false;
+            movingGroups << g;
+            return true;
+        });
+    // A child dropped on another expanded group joins it. Moving a
+    // whole group keeps its identity, including across layers.
+    for (auto &l : layers)
+        for (auto &g : l.groups) {
+            g.members.removeIf([&](const QString &id) { return ids.contains(id); });
+            if (l.id == target && g.id == into && movingGroups.isEmpty())
+                g.members.append(ids.values());
+        }
+    layers[row].groups.append(movingGroups);
     for (auto &l : layers) {
         const int count = l.choices.removeIf([&](const Choice &c) { return ids.contains(c.id); });
         if (!count || l.id == target)
@@ -196,6 +250,8 @@ QString Stack::moveTiles(const QSet<QString> &ids, int row, int gap) {
     }
     for (const auto &c : moving)
         layers[row].choices.insert(insert++, c);
+    for (auto &l : layers)
+        l.syncGroups();
     if (std::any_of(moving.begin(), moving.end(), [&](const Choice &c) { return findCue(preview, c.id); }))
         restack(&layers.at(row));
     return {};
@@ -216,6 +272,7 @@ QString Stack::removeTiles(const QSet<QString> &ids) {
                 l.removed[c.id] = c.name;
         }
         l.choices.removeIf([&](const Choice &c) { return ids.contains(c.id); });
+        l.syncGroups();
     }
     preview.removeIf([&](const Cue &cue) { return ids.contains(cue.choice); });
     for (auto &preset : presets)
@@ -323,6 +380,17 @@ QByteArray Stack::save() const {
                                        {"frame", c.frame.encode()}});
         QJsonObject row{
             {"id", l.id}, {"choices", choices}, {"independent", l.independent}, {"collapsed", l.collapsed}};
+        if (!l.color.isEmpty())
+            row["color"] = l.color;
+        if (!l.groups.isEmpty()) {
+            QJsonArray groups;
+            for (const auto &g : l.groups)
+                groups.append(QJsonObject{{"id", g.id},
+                                          {"name", g.name},
+                                          {"members", QJsonArray::fromStringList(g.members)},
+                                          {"expanded", g.expanded}});
+            row["groups"] = groups;
+        }
         if (!l.removed.isEmpty()) {
             QJsonObject labels;
             for (auto it = l.removed.cbegin(); it != l.removed.cend(); ++it)
@@ -391,6 +459,18 @@ bool Stack::load(const QByteArray &data, QSize size) {
             ch.nativeAudio = c["mediaAudio"].toBool();
             l.choices << ch;
         }
+        l.color = o["color"].toString();
+        for (QJsonValue item : o["groups"].toArray()) {
+            TileGroup g{item["name"].toString(), {}, item["id"].toString(), item["expanded"].toBool()};
+            for (auto id : item["members"].toArray())
+                g.members << id.toString();
+            const QSet<QString> members(g.members.begin(), g.members.end());
+            if (!QUuid(g.id).isNull() && !tileIds.contains(g.id) && l.canGroup(members)) {
+                tileIds.insert(g.id);
+                l.groups << g;
+            }
+        }
+        l.syncGroups();
         const auto labels = o["removed"].toObject();
         for (auto it = labels.begin(); it != labels.end(); ++it) {
             auto id = it.key();

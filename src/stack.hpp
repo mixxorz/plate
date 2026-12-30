@@ -34,9 +34,20 @@ struct Choice {
     QString asset() const { return graphic.isEmpty() ? id : graphic; }
     Choice duplicate(QString label) const;
 };
+struct TileGroup {
+    QString name;
+    QStringList members;
+    QString id = uid();
+    bool expanded = false;
+};
 struct Layer {
     QString id = uid();
     QList<Choice> choices;
+    QList<TileGroup> groups;
+    QString color;
+    const TileGroup *group(const QString &key) const;
+    bool canGroup(const QSet<QString> &) const;
+    void syncGroups();
     // Keep the persisted flag in its original sense. New layers participate in layouts.
     bool independent = false;
     bool collapsed = false;
@@ -77,14 +88,15 @@ struct Stack {
     void reset();
     void restoreOrder(const QStringList &);
     void choose(const Layer &, const QStringList &);
-    void toggle(const Layer &, const Choice &);
+    void toggle(const Layer &, const QStringList &);
+    QSet<QString> leaves(QSet<QString>) const;
     void restack(const Layer *only = nullptr);
     int unsavableLane() const;
     Layout memory() const;
     bool matches(const Layout &, const Bus &) const;
     Layout included(const Layout &) const;
     void recall(const Layout &);
-    QString moveTiles(const QSet<QString> &, int row, int gap);
+    QString moveTiles(const QSet<QString> &, int row, int gap, const QString &into = {});
     QString removeTiles(const QSet<QString> &);
     void erase(const QString &layer);
     QByteArray save() const;

@@ -17,7 +17,7 @@ class Meters {
     Meters();
     ~Meters();
     void begin();
-    void bind(obs_source_t *, QWidget *);
+    void bind(obs_source_t *, QWidget *, int column);
     void end();
 };
 } // namespace plate

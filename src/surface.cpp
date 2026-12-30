@@ -1,6 +1,7 @@
 #include "surface.hpp"
 #include "reorder.hpp"
 #include <QApplication>
+#include <QColorDialog>
 #include <QDialogButtonBox>
 #include <QDockWidget>
 #include <QDropEvent>
@@ -17,6 +18,7 @@
 #include <QTextDocument>
 #include <QToolButton>
 #include <QToolTip>
+#include <QVariantAnimation>
 #include <algorithm>
 #include <obs-frontend-api.h>
 #include <type_traits>
@@ -25,7 +27,7 @@ namespace plate {
 namespace {
 // Paint over the native button so the host keeps its hover, focus and pressed states.
 template <class Base> class Tally final : public Base {
-    const bool preview, program;
+    const bool preview, program, partial;
     void paintEvent(QPaintEvent *event) override {
         Base::paintEvent(event);
         QPainter p(this);
@@ -37,12 +39,13 @@ template <class Base> class Tally final : public Base {
         else if (preview)
             color = QColor(65, 203, 113);
         qreal width = preview || program ? 2.5 : 1;
-        p.setPen(QPen(color, width));
+        p.setPen(QPen(color, width, partial ? Qt::DashLine : Qt::SolidLine));
         p.drawRoundedRect(QRectF(this->rect()).adjusted(width / 2, width / 2, -width / 2, -width / 2), 4, 4);
     }
 
   public:
-    Tally(const QString &name, bool pvw, bool pgm, bool clear = false) : preview(pvw), program(pgm) {
+    Tally(const QString &name, bool pvw, bool pgm, bool clear = false, bool part = false)
+        : preview(pvw), program(pgm), partial(part) {
         constexpr bool shot = !std::is_same_v<Base, QPushButton>;
         QStringList labels{name};
         if (preview)
@@ -121,6 +124,119 @@ class Grip final : public QLabel {
 
 // Reserve the button's space even when hidden. The whole unused end of a
 // lane owns hover, including the button, so crossing into it never closes it.
+// Keep the lane layout stationary. Only the group's horizontal clipping
+// edge moves, and the child controls retain their size and focus.
+class Disclosure final : public QToolButton {
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        if (underMouse() || hasFocus()) {
+            auto bg = palette().color(QPalette::Text);
+            bg.setAlpha(isDown() ? 55 : 26);
+            p.setPen(Qt::NoPen);
+            p.setBrush(bg);
+            p.drawRoundedRect(rect().adjusted(0, 2, 0, -2), 4, 4);
+        }
+        p.translate(rect().center());
+        p.setPen(
+            QPen(palette().color(QPalette::ButtonText), 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        if (isChecked())
+            p.rotate(180);
+        p.drawPolyline(QPolygonF{{-2, -4}, {2, 0}, {-2, 4}});
+    }
+
+  public:
+    Disclosure(QWidget *parent) : QToolButton(parent) {
+        setAutoRaise(true);
+        setCheckable(true);
+        setObjectName("expandGroup");
+    }
+};
+class GroupStrip final : public QWidget {
+    QVariantAnimation motion;
+    QList<QWidget *> children;
+    int closed, open;
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        auto color = palette().color(QPalette::Text);
+        color.setAlpha(26);
+        p.setPen(Qt::NoPen);
+        p.setBrush(color);
+        if (arrow->isChecked() || motion.state() == QAbstractAnimation::Running)
+            p.drawRoundedRect(rect(), 5, 5);
+        else {
+            color.setAlpha(86);
+            p.setBrush(color);
+            for (int i = 1; i <= 2; ++i)
+                p.drawRoundedRect(arrow->x() - 9 + i * 3, 4 * i, 2, height() - 8 * i, 1, 1);
+        }
+    }
+    void showMembers(bool on) {
+        for (auto *w : children)
+            w->setVisible(on);
+    }
+
+  public:
+    Disclosure *arrow;
+    GroupStrip(QToolButton *head, const QList<QWidget *> &members, bool expanded, QScrollArea *area)
+        : children(members) {
+        head->setParent(this);
+        head->move(3, 2);
+        arrow = new Disclosure(this);
+        setFixedHeight(head->height() + 4);
+        arrow->setGeometry(head->width() + 11, 0, 18, height());
+        closed = arrow->geometry().right() + 1;
+        open = closed + 3;
+        for (auto *child : members) {
+            child->setParent(this);
+            child->move(open, 2);
+            open += child->width() + 5;
+        }
+        motion.setDuration(155);
+        motion.setEasingCurve(QEasingCurve::OutCubic);
+        connect(&motion, &QVariantAnimation::valueChanged, this,
+                [this](const QVariant &v) { setFixedWidth(v.toInt()); });
+        connect(&motion, &QVariantAnimation::finished, this, [this, area] {
+            showMembers(arrow->isChecked());
+            if (arrow->isChecked() && isVisible() && parentWidget() == area->widget()) {
+                const int available = area->viewport()->width();
+                const int last = qMin(x() + open + 3, x() + arrow->x() + available - 4);
+                auto *bar = area->horizontalScrollBar();
+                if (last > bar->value() + available)
+                    bar->setValue(last - available);
+            }
+            update();
+        });
+        auto label = [this](bool on) {
+            arrow->setAccessibleName(on ? "Collapse group" : "Expand group");
+            arrow->setToolTip(arrow->accessibleName());
+        };
+        arrow->setChecked(expanded);
+        label(expanded);
+        showMembers(expanded);
+        setFixedWidth(expanded ? open : closed);
+        connect(arrow, &QToolButton::toggled, this, [this, label](bool on) {
+            label(on);
+            motion.stop();
+            showMembers(true);
+            motion.setStartValue(width());
+            motion.setEndValue(on ? open : closed);
+            motion.start();
+            update();
+        });
+    }
+};
+class Lanes final : public QWidget {
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        for (const auto &row : colors)
+            p.fillRect(row.first->geometry(), row.second);
+    }
+
+  public:
+    QList<QPair<QLayout *, QColor>> colors;
+};
 class SourceTail final : public QLabel {
     QScrollArea *scroll;
     void alignButton() {
@@ -220,8 +336,7 @@ void tileCaption(QWidget *tile, QLabel *label, const QString &name, int width) {
     if (label->text() != name)
         tile->setToolTip(Qt::mightBeRichText(name) ? Qt::convertFromPlainText(name) : name);
 }
-QVBoxLayout *content(QScrollArea *scroll) {
-    auto *body = new QWidget;
+QVBoxLayout *content(QScrollArea *scroll, QWidget *body = new QWidget) {
     auto *v = new QVBoxLayout(body);
     v->setSpacing(3);
     v->setContentsMargins(2, 2, 2, 2);
@@ -583,7 +698,7 @@ void Surface::poll() {
                 continue;
             old = it.value();
             for (auto &tile : thumbnails)
-                if (tile.key == it.key())
+                if (tile.keys.contains(it.key()) && tile.picture->isVisibleTo(layers.root))
                     updatePicture(tile);
         }
     } else
@@ -607,18 +722,22 @@ void Surface::updatePicture(const Thumbnail &tile) {
     for (int y = 0; y < size.height(); y += 6)
         for (int x = (y / 6 % 2) * 6; x < size.width(); x += 12)
             p.fillRect(x, y, 6, 6, alt);
-    auto sample = cache.value(tile.key);
-    if (!sample.sourceSize.isEmpty()) {
-        auto placement = mix->placement(tile.choice, sample.sourceSize);
-        const auto &r = placement.pixels;
-        if (!r.isEmpty()) {
-            p.setRenderHint(QPainter::SmoothPixmapTransform);
-            p.scale(double(size.width()) / videoSize.width(), double(size.height()) / videoSize.height());
-            p.setTransform(placement.matrix, true);
-            double sx = double(sample.pixels.width()) / sample.sourceSize.width();
-            double sy = double(sample.pixels.height()) / sample.sourceSize.height();
-            p.drawImage(QRectF(QPointF(), r.size()), sample.pixels,
-                        QRectF(r.x() * sx, r.y() * sy, r.width() * sx, r.height() * sy));
+    for (int i = 0; i < tile.keys.size(); ++i) {
+        auto sample = cache.value(tile.keys.at(i));
+        if (!sample.sourceSize.isEmpty()) {
+            auto placement = mix->placement(tile.choices.at(i), sample.sourceSize);
+            const auto &r = placement.pixels;
+            if (!r.isEmpty()) {
+                p.save();
+                p.setRenderHint(QPainter::SmoothPixmapTransform);
+                p.scale(double(size.width()) / videoSize.width(), double(size.height()) / videoSize.height());
+                p.setTransform(placement.matrix, true);
+                double sx = double(sample.pixels.width()) / sample.sourceSize.width();
+                double sy = double(sample.pixels.height()) / sample.sourceSize.height();
+                p.drawImage(QRectF(QPointF(), r.size()), sample.pixels,
+                            QRectF(r.x() * sx, r.y() * sy, r.width() * sx, r.height() * sy));
+                p.restore();
+            }
         }
     }
     p.end();
@@ -641,19 +760,30 @@ void Surface::cueTile(QString id, bool toggle) {
     selection = {id};
     anchor = id;
     stage([&](Stack &s) {
-        for (const auto &l : std::as_const(s.layers))
-            if (const auto *tile = l.find(id)) {
-                if (toggle)
-                    s.toggle(l, *tile);
+        for (const auto &l : std::as_const(s.layers)) {
+            auto *group = l.group(id);
+            if (!group && !l.find(id))
+                continue;
+            bool header = group && group->id == id;
+            if (toggle)
+                s.toggle(l, header ? group->members : QStringList{id});
+            else if (!group || header)
+                s.choose(l, header ? group->members : QStringList{id});
+            else if (!findCue(s.preview, id)) {
+                bool active = std::any_of(group->members.begin(), group->members.end(),
+                                          [&](const QString &member) { return findCue(s.preview, member); });
+                if (active)
+                    s.toggle(l, {id});
                 else
-                    s.choose(l, {id});
-                break;
+                    s.choose(l, group->members);
             }
+            break;
+        }
     });
     if (mix && findCue(mix->state.preview, id))
         mix->select(id);
 }
-void Surface::reorder(int bank, int from, int row, int gap) {
+void Surface::reorder(int bank, int from, int row, int gap, QString into) {
     if (!mix)
         return;
     // A hotkey can start a transition between mouse press and release.
@@ -668,7 +798,7 @@ void Surface::reorder(int bank, int from, int row, int gap) {
         });
     } else {
         auto next = mix->state;
-        message = next.moveTiles(selection, row, gap);
+        message = next.moveTiles(selection, row, gap, into);
         if (!message.isEmpty()) {
             draw();
             return;
@@ -684,6 +814,7 @@ void Surface::reorder(int bank, int from, int row, int gap) {
 void Surface::removeTiles(QSet<QString> ids) {
     if (!mix || !mix->editable() || ids.isEmpty() || !unavailable.isEmpty())
         return;
+    ids = mix->state.leaves(ids);
     QString question = QString("Remove %1 selected tiles?").arg(ids.size());
     if (ids.size() == 1)
         for (const auto &l : mix->state.layers)
@@ -711,7 +842,8 @@ void Surface::draw() {
         layouts.scroll->isAncestorOf(QApplication::focusWidget()) && !layoutSelection.isEmpty();
     gestures = nullptr;
     gridGestures = nullptr;
-    auto *rows = content(layers.scroll), *list = content(layouts.scroll);
+    auto *lanes = new Lanes;
+    auto *rows = content(layers.scroll, lanes), *list = content(layouts.scroll);
     const auto &s = mix->state;
     auto r = mix->route;
     bool enabled = mix->editable() && unavailable.isEmpty();
@@ -833,6 +965,11 @@ void Surface::draw() {
         auto *group = new QVBoxLayout;
         group->setSpacing(2);
         group->addLayout(line);
+        if (!l.color.isEmpty()) {
+            QColor tint(l.color);
+            tint.setAlpha(48);
+            lanes->colors.append({line, tint});
+        }
         rows->addLayout(group);
         if (row) {
             auto *separator = new QFrame;
@@ -901,29 +1038,107 @@ void Surface::draw() {
         for (const auto &key : l.removed.keys())
             if (onAir.contains(key) || staged.contains(key))
                 summary(key);
-        for (const auto &choice : l.choices) {
-            const auto key = choice.source.isEmpty() ? choice.asset() : choice.source;
-            auto *btn = new Tally<QToolButton>(choice.name, preview && staged.contains(choice.id),
-                                               program && onAir.contains(choice.id));
-            btn->setObjectName(QString("shot%1_%2").arg(row).arg(choice.id));
-
-            auto *picture = tileFace(btn, choice.name, s.thumbnailScale);
-            if (choice.nativeAudio)
-                meters.bind(mix->choices().value(choice.id), picture);
-            if (auto source = mix->choices().value(choice.id); source && !hasVideo(source)) {
+        auto shot = [&](QString key, QString name, QStringList ids, int first, int after,
+                        QString parent = {}) {
+            bool header = ids.size() > 1;
+            auto count = [&](const QStringList &bus) {
+                return std::count_if(ids.cbegin(), ids.cend(),
+                                     [&](const QString &k) { return bus.contains(k); });
+            };
+            const int pv = preview ? count(staged) : 0, pg = program ? count(onAir) : 0;
+            const bool partial = (pv && pv < ids.size()) || (pg && pg < ids.size());
+            auto *btn = new Tally<QToolButton>(name, pv, pg, false, partial);
+            btn->setObjectName((header ? "group" : "shot") + QString::number(row) + "_" + key);
+            auto *picture = tileFace(btn, name, s.thumbnailScale);
+            if (partial) {
+                const auto detail = QString("%1\nPreview %2 of %4\nProgram %3 of %4")
+                                        .arg(name)
+                                        .arg(pv)
+                                        .arg(pg)
+                                        .arg(ids.size());
+                btn->setToolTip(detail);
+                btn->setAccessibleName(detail);
+            }
+            Thumbnail thumbnail{{}, {}, picture};
+            QSet<obs_source_t *> audio;
+            for (const auto &k : ids) {
+                auto *c = l.find(k);
+                if (!c)
+                    continue;
+                auto src = mix->choices().value(k);
+                if (src && c->nativeAudio && (obs_source_get_output_flags(src) & OBS_SOURCE_AUDIO) &&
+                    !audio.contains(src)) {
+                    meters.bind(src, picture, audio.size());
+                    audio.insert(src);
+                }
+                if (hasVideo(src)) {
+                    thumbnail.choices << k;
+                    thumbnail.keys << (c->source.isEmpty() ? c->asset() : c->source);
+                }
+            }
+            if (thumbnail.keys.isEmpty() && !audio.isEmpty()) {
                 picture->setPixmap(audioIcon(picture->size()));
                 btn->setAccessibleDescription("Audio only. Meter shows input level.");
             } else {
-                thumbnails.append({key, choice.id, picture});
+                thumbnails.append(thumbnail);
                 updatePicture(thumbnails.last());
             }
             if (gestures)
-                gestures->tile(choice.id, btn);
-            line->addWidget(btn);
-            connect(btn, &QToolButton::clicked, this, [this, key = choice.id] { cueTile(key, false); });
+                gestures->tile(key, btn, first, after, parent, header);
+            connect(btn, &QToolButton::clicked, this, [this, key] { cueTile(key, false); });
             btn->setContextMenuPolicy(Qt::CustomContextMenu);
-            connect(btn, &QWidget::customContextMenuRequested, this,
-                    [=, key = choice.id](QPoint pt) { tileMenu(id, btn->mapToGlobal(pt), key); });
+            connect(btn, &QWidget::customContextMenuRequested, this, [=](QPoint pt) {
+                auto at = btn->mapToGlobal(pt);
+                if (header)
+                    groupMenu(id, at, key);
+                else
+                    tileMenu(id, at, key);
+            });
+            return btn;
+        };
+        for (int i = 0; i < l.choices.size(); ++i) {
+            const auto &c = l.choices.at(i);
+            const auto *g = l.group(c.id);
+            if (!g) {
+                line->addWidget(shot(c.id, c.name, {c.id}, i, i + 1));
+                continue;
+            }
+            if (g->members.first() != c.id)
+                continue;
+            int after = i + 1;
+            while (after < l.choices.size() && g->members.contains(l.choices.at(after).id))
+                ++after;
+            auto *head = shot(g->id, g->name, g->members, i, after);
+            QList<QWidget *> members;
+            for (int j = i; j < l.choices.size(); ++j) {
+                const auto &member = l.choices.at(j);
+                if (g->members.contains(member.id))
+                    members << shot(member.id, member.name, {member.id}, j, j + 1, g->id);
+            }
+            auto *strip = new GroupStrip(head, members, g->expanded, layers.scroll);
+            line->addWidget(strip);
+            connect(strip->arrow, &QToolButton::toggled, this, [this, groupId = g->id, strip](bool on) {
+                if (!mix)
+                    return;
+                if (on)
+                    for (const auto &t : thumbnails)
+                        if (strip->isAncestorOf(t.picture))
+                            updatePicture(t);
+                for (auto &layer : mix->state.layers)
+                    for (auto &g : layer.groups)
+                        if (g.id == groupId) {
+                            g.expanded = on;
+                            if (!on && gestures) {
+                                for (const auto &child : g.members)
+                                    selection.remove(child);
+                                if (g.members.contains(anchor))
+                                    anchor.clear();
+                                gestures->restore();
+                            }
+                            obs_frontend_save();
+                            return;
+                        }
+            });
         }
         auto *tail = new SourceTail(layers.scroll, enabled && l.choices.isEmpty());
         tail->setObjectName("sourceTail" + QString::number(row));
@@ -1061,6 +1276,54 @@ void Surface::sourceMenu(QString id, QPoint point) {
     }
     m->popup(point);
 }
+void Surface::changeLane(QString id, const std::function<void(Layer &)> &edit) {
+    if (!mix || !mix->editable())
+        return;
+    const int row = mix->state.order().indexOf(id);
+    if (row < 0)
+        return;
+    edit(mix->state.layers[row]);
+    draw();
+    obs_frontend_save();
+}
+void Surface::groupMenu(QString id, QPoint point, QString key) {
+    if (!mix || !mix->editable())
+        return;
+    const int row = mix->state.order().indexOf(id);
+    if (row < 0)
+        return;
+    const auto *g = mix->state.layers.at(row).group(key);
+    if (!g)
+        return;
+    auto *m = new QMenu(layers.root);
+    m->setAttribute(Qt::WA_DeleteOnClose);
+    editor = m;
+    menuAction(m, "renameGroup", "Rename Group…", [=, name = g->name] {
+        ask("Group name", name, [=](QString name) {
+            changeLane(id, [&](Layer &l) {
+                for (auto &item : l.groups)
+                    if (item.id == key)
+                        item.name = name;
+            });
+        });
+    });
+    menuAction(m, "ungroup", "Ungroup", [=] {
+        changeLane(id, [&](Layer &l) {
+            l.groups.removeIf([&](const TileGroup &item) {
+                if (item.id != key)
+                    return false;
+                selection = QSet<QString>(item.members.begin(), item.members.end());
+                anchor = item.members.first();
+                return true;
+            });
+        });
+    });
+    m->addSeparator();
+    const auto ids = selection.contains(key) ? selection : QSet<QString>{key};
+    menuAction(m, "removeChoice", QString("Remove %1 Tiles…").arg(mix->state.leaves(ids).size()),
+               [this, ids] { removeTiles(ids); });
+    m->popup(point);
+}
 void Surface::tileMenu(QString id, QPoint point, QString choice) {
     if (!mix)
         return;
@@ -1120,8 +1383,24 @@ void Surface::tileMenu(QString id, QPoint point, QString choice) {
             });
         });
         const auto ids = selection.contains(choice) ? selection : QSet<QString>{choice};
-        const auto label =
-            ids.size() == 1 ? QString("Remove Tile…") : QString("Remove %1 Tiles…").arg(ids.size());
+        if (s.layers.at(i).canGroup(ids)) {
+            m->addSeparator();
+            menuAction(m, "groupTiles", "Group Tiles…", [=] {
+                ask("Group name", "Group", [=](QString name) {
+                    changeLane(id, [&](Layer &l) {
+                        if (!l.canGroup(ids))
+                            return;
+                        TileGroup g{name, ids.values()};
+                        l.groups << g;
+                        l.syncGroups();
+                        selection = {g.id};
+                        anchor = g.id;
+                    });
+                });
+            });
+        }
+        const int count = s.leaves(ids).size();
+        const auto label = count == 1 ? QString("Remove Tile…") : QString("Remove %1 Tiles…").arg(count);
         menuAction(m, "removeChoice", label, [this, ids] { removeTiles(ids); });
     }
     m->popup(point);
@@ -1136,22 +1415,29 @@ void Surface::layerMenu(QString id, QPoint point) {
     auto *m = new QMenu(layers.root);
     m->setAttribute(Qt::WA_DeleteOnClose);
     editor = m;
-    menuAction(m, "collapse", s.layers.at(i).collapsed ? "Expand Layer" : "Collapse Layer", [this, id] {
-        if (!mix || !mix->editable())
-            return;
-        int row = mix->state.order().indexOf(id);
-        if (row < 0)
-            return;
-        auto &layer = mix->state.layers[row];
-        layer.collapsed = !layer.collapsed;
-        draw();
-        obs_frontend_save();
-    });
+    menuAction(m, "collapse", s.layers.at(i).collapsed ? "Expand Layer" : "Collapse Layer",
+               [this, id] { changeLane(id, [](Layer &l) { l.collapsed = !l.collapsed; }); });
     auto *include = menuAction(m, "include", "Hold Across Layouts", [=] {
         editLayer(id, [](Layer &l, Stack &) { l.independent = !l.independent; });
     });
     include->setCheckable(true);
     include->setChecked(s.layers.at(i).independent);
+    m->addSeparator();
+    const auto current = s.layers.at(i).color;
+    menuAction(m, "layerColor", "Layer Color…", [=] {
+        auto *d = new QColorDialog(current.isEmpty() ? layers.root->palette().color(QPalette::Highlight)
+                                                     : QColor(current),
+                                   layers.root);
+        editor = d;
+        d->setAttribute(Qt::WA_DeleteOnClose);
+        d->setWindowTitle("Layer Color");
+        connect(d, &QColorDialog::colorSelected, this,
+                [=](QColor color) { changeLane(id, [&](Layer &l) { l.color = color.name(); }); });
+        d->open();
+    });
+    if (!current.isEmpty())
+        menuAction(m, "resetColor", "Reset Layer Color",
+                   [=] { changeLane(id, [](Layer &l) { l.color.clear(); }); });
     m->addSeparator();
     auto *remove = menuAction(m, "remove", "Remove Layer…", [=, empty = s.layers.at(i).choices.isEmpty()] {
         confirmRemoval(empty ? "Remove this empty layer?"

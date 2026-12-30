@@ -24,6 +24,10 @@ class Reorder final : public QObject {
         QString id;
         QAbstractButton *button;
         QString description;
+        int index = 0, after = 0;
+        QString parent;
+        bool group = false;
+        bool exposed(QWidget *body) const { return button->isVisibleTo(body); }
         QRect bounds(QWidget *body) const { return {button->mapTo(body, QPoint()), button->size()}; }
     };
     struct Row {
@@ -34,7 +38,7 @@ class Reorder final : public QObject {
     QList<Row> rows;
     enum Gesture { LayerDrag, TileDrag, Marquee } gesture;
     int from, row, gap;
-    QString key;
+    QString key, into;
     QPoint start, pointer;
     bool dragging = false;
     Qt::KeyboardModifiers modifiers;
@@ -47,7 +51,8 @@ class Reorder final : public QObject {
   public:
     Reorder(Surface &, QWidget *, QWidget *layoutGrid = nullptr);
     void lane(QWidget *);
-    void tile(const QString &, QAbstractButton *);
+    void tile(const QString &, QAbstractButton *, int index = 0, int after = 0, QString parent = {},
+              bool group = false);
     void tail(QWidget *, QWidget *);
     void restore();
     void cancel();
