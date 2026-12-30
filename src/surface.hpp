@@ -15,9 +15,9 @@ namespace plate {
 class Reorder;
 class Surface : public QObject {
     friend class Reorder;
-    QPointer<Reorder> gestures;
-    QSet<QString> selection;
-    QString anchor;
+    QPointer<Reorder> gestures, gridGestures;
+    QSet<QString> selection, layoutSelection;
+    QString anchor, layoutAnchor;
     struct Panel {
         QPointer<QWidget> root, original;
         QPointer<QDockWidget> dock;
@@ -55,11 +55,13 @@ class Surface : public QObject {
     void poll();
     void draw();
     void reorder(int bank, int from, int row, int gap);
+    void reorderLayouts(int bank, int gap);
+    void removeLayouts(QSet<QString>);
     void removeTiles(QSet<QString> ids);
     void updatePicture(const Thumbnail &);
     void stage(const std::function<void(Stack &)> &);
     void editLayer(QString, const std::function<void(Layer &, Stack &)> &);
-    void confirmRemoval(QString, std::function<void(Stack &)>);
+    void confirmRemoval(QString, std::function<void()>);
     void ask(QString, QString, std::function<void(QString)>);
     void sourceMenu(QString, QPoint);
     void layerMenu(QString, QPoint);

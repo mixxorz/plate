@@ -6,10 +6,16 @@
 #include <QScrollBar>
 
 namespace plate {
-Reorder::Reorder(Surface &owner, QWidget *container)
-    : QObject(container), surface(owner), body(container), scroll(owner.layers.scroll),
-      marker(new QWidget(container)), rubber(new QRubberBand(QRubberBand::Rectangle, container)),
-      bank(owner.mix->route.preview) {
+Reorder::Reorder(Surface &owner, QWidget *container, QWidget *layoutGrid)
+    : QObject(container), surface(owner), body(container),
+      scroll(layoutGrid ? owner.layouts.scroll : owner.layers.scroll), grid(layoutGrid),
+      selection(grid ? owner.layoutSelection : owner.selection),
+      anchor(grid ? owner.layoutAnchor : owner.anchor), marker(new QWidget(container)),
+      rubber(new QRubberBand(QRubberBand::Rectangle, container)), bank(owner.mix->route.preview) {
+    if (layoutGrid) {
+        layoutGrid->installEventFilter(this);
+        rows.append(Row{nullptr, nullptr, {}});
+    }
     body->installEventFilter(this);
     body->setFocusPolicy(Qt::ClickFocus);
     marker->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -40,7 +46,7 @@ void Reorder::lane(QWidget *w) {
     w->setCursor(Qt::OpenHandCursor);
 }
 void Reorder::tile(const QString &id, QWidget *w) {
-    rows.last().tiles.append({id, w});
+    rows.last().tiles.append({id, w, w->accessibleDescription()});
     w->installEventFilter(this);
 }
 void Reorder::tail(QWidget *w, QWidget *add) {
@@ -53,12 +59,12 @@ void Reorder::restore() {
     for (const auto &lane : rows)
         for (const auto &tile : lane.tiles)
             visible.insert(tile.id);
-    if (!visible.contains(surface.anchor))
-        surface.anchor.clear();
-    select(surface.selection & visible);
+    if (!visible.contains(anchor))
+        anchor.clear();
+    select(selection & visible);
 }
 void Reorder::select(const QSet<QString> &ids) {
-    surface.selection = ids;
+    selection = ids;
     for (const auto &lane : rows)
         for (const auto &tile : lane.tiles) {
             bool on = ids.contains(tile.id);
@@ -67,22 +73,22 @@ void Reorder::select(const QSet<QString> &ids) {
                 continue;
             caption->setAutoFillBackground(on);
             caption->setForegroundRole(on ? QPalette::HighlightedText : QPalette::WindowText);
-            tile.button->setAccessibleDescription(on ? "Selected. Thumbnail shows staged framing."
-                                                     : "Thumbnail shows staged framing.");
+            tile.button->setAccessibleDescription(on ? ("Selected. " + tile.description).trimmed()
+                                                     : tile.description);
         }
 }
 void Reorder::click() {
     if (gesture == Marquee) {
-        surface.anchor.clear();
+        anchor.clear();
         select({});
     } else if (modifiers & Qt::ShiftModifier) {
         QStringList order;
         for (const auto &lane : rows)
             for (const auto &tile : lane.tiles)
                 order << tile.id;
-        if (surface.anchor.isEmpty())
-            surface.anchor = key;
-        auto first = order.indexOf(surface.anchor), last = order.indexOf(key);
+        if (anchor.isEmpty())
+            anchor = key;
+        auto first = order.indexOf(anchor), last = order.indexOf(key);
         if (first > last)
             std::swap(first, last);
         auto range = modifiers & Qt::ControlModifier ? original : QSet<QString>{};
@@ -90,7 +96,7 @@ void Reorder::click() {
             range.insert(order.at(i));
         select(range);
     } else {
-        surface.anchor = key;
+        anchor = key;
         if (!original.remove(key))
             original.insert(key);
         select(original);
@@ -105,13 +111,13 @@ void Reorder::track() {
         auto ids = modifiers ? original : QSet<QString>{};
         for (const auto &lane : rows)
             for (const auto &tile : lane.tiles)
-                if (box.intersects(tile.button->geometry())) {
+                if (box.intersects(tile.bounds(body))) {
                     if ((modifiers & Qt::ControlModifier) && original.contains(tile.id))
                         ids.remove(tile.id);
                     else
                         ids.insert(tile.id);
                 }
-        if (ids != surface.selection)
+        if (ids != selection)
             select(ids);
         rubber->setGeometry(box);
         rubber->raise();
@@ -135,6 +141,26 @@ void Reorder::track() {
         row = to;
         int y = gap ? rows.at(gap - 1).grip->geometry().bottom() + 1 : 0;
         marker->setGeometry(1, qBound(visible.top(), y, visible.bottom() - 2), body->width() - 2, 3);
+    } else if (grid) {
+        // Use the actual wrapped button positions. The trailing space on
+        // each line inserts after that line, even on a partial last row.
+        const auto &buttons = rows.first().tiles;
+        if (buttons.isEmpty())
+            return;
+        row = 0;
+        gap = 0;
+        QRect target;
+        for (const auto &tile : buttons) {
+            auto r = tile.bounds(body);
+            if (p.y() < r.top() - 2 && gap)
+                break;
+            target = r;
+            if (p.y() <= r.bottom() + 2 && p.x() < r.center().x())
+                break;
+            ++gap;
+        }
+        int x = gap && buttons.at(gap - 1).bounds(body) == target ? target.right() + 1 : target.left() - 3;
+        marker->setGeometry(qBound(visible.left(), x, visible.right() - 2), target.top(), 3, target.height());
     } else {
         for (int i = 0; i < rows.size(); ++i) {
             const auto &lane = rows.at(i);
@@ -191,16 +217,20 @@ bool Reorder::eventFilter(QObject *object, QEvent *event) {
         auto *e = static_cast<QKeyEvent *>(event);
         bool escape = e->key() == Qt::Key_Escape;
         if ((!escape && e->key() != Qt::Key_Delete && e->key() != Qt::Key_Backspace) ||
-            (surface.selection.isEmpty() && !pressed) || !body->isVisible() || !w->hasFocus())
+            (selection.isEmpty() && !pressed) || !body->isVisible() || !w->hasFocus())
             return false;
         e->accept();
         if (type == QEvent::KeyPress && !e->isAutoRepeat()) {
             if (escape) {
                 cancel();
-                surface.anchor.clear();
+                anchor.clear();
                 select({});
-            } else if (!pressed)
-                surface.removeTiles(surface.selection);
+            } else if (!pressed) {
+                if (grid)
+                    surface.removeLayouts(selection);
+                else
+                    surface.removeTiles(selection);
+            }
         }
         return true;
     }
@@ -215,7 +245,7 @@ bool Reorder::eventFilter(QObject *object, QEvent *event) {
             return false;
         pressed = w;
         start = body->mapFromGlobal(mouse->globalPosition().toPoint());
-        original = surface.selection;
+        original = selection;
         modifiers = mouse->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier);
         gesture = Marquee;
         for (int i = 0; i < rows.size(); ++i) {
@@ -249,7 +279,7 @@ bool Reorder::eventFilter(QObject *object, QEvent *event) {
         if (auto *b = qobject_cast<QAbstractButton *>(w))
             b->setDown(false);
         if (gesture == TileDrag && !original.contains(key)) {
-            surface.anchor = key;
+            anchor = key;
             select(modifiers ? original | QSet<QString>{key} : QSet<QString>{key});
         }
         w->setCursor(gesture == Marquee ? Qt::CrossCursor : Qt::ClosedHandCursor);
@@ -265,17 +295,21 @@ bool Reorder::eventFilter(QObject *object, QEvent *event) {
     if (!dragging && (modified || (gesture == Marquee && consume)))
         click();
     if (dragging && gesture == Marquee) {
-        surface.anchor.clear();
+        anchor.clear();
         for (const auto &lane : rows)
             for (const auto &tile : lane.tiles)
-                if (surface.anchor.isEmpty() && surface.selection.contains(tile.id))
-                    surface.anchor = tile.id;
+                if (anchor.isEmpty() && selection.contains(tile.id))
+                    anchor = tile.id;
     }
     if (!consume)
         pressed = nullptr; // Native button handles its own release and click.
     cancel();
-    if (drop && body == scroll->widget() && body->isVisible())
-        surface.reorder(bank, gesture == LayerDrag ? from : -1, row, gap);
+    if (drop && body == scroll->widget() && body->isVisible()) {
+        if (grid)
+            surface.reorderLayouts(bank, gap);
+        else
+            surface.reorder(bank, gesture == LayerDrag ? from : -1, row, gap);
+    }
     return consume;
 }
 } // namespace plate

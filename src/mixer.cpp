@@ -122,6 +122,8 @@ bool arrange(obs_source_t *scene, const QStringList &order) {
     return !changed || obs_scene_reorder_items(obs_scene_from_source(scene), sorted.data(), sorted.size());
 }
 Frame capture(obs_sceneitem_t *item) {
+    if (!hasVideo(obs_sceneitem_get_source(item)))
+        return {};
     obs_transform_info t{};
     obs_sceneitem_get_info2(item, &t);
     obs_sceneitem_crop c{};
@@ -146,6 +148,8 @@ Frame capture(obs_sceneitem_t *item) {
             obs_sceneitem_get_blending_method(item)};
 }
 void apply(obs_sceneitem_t *i, const Frame &f) {
+    if (!hasVideo(obs_sceneitem_get_source(i)))
+        return;
     obs_transform_info t{};
     vec2_set(&t.pos, f.x, f.y);
     vec2_set(&t.scale, f.sx, f.sy);
@@ -172,7 +176,7 @@ void apply(obs_sceneitem_t *i, const Frame &f) {
 } // namespace
 bool supportedType(const char *id) {
     auto flags = obs_get_source_output_flags(id);
-    return (flags & OBS_SOURCE_VIDEO) &&
+    return (flags & (OBS_SOURCE_VIDEO | OBS_SOURCE_AUDIO)) &&
            !(flags & (OBS_SOURCE_COMPOSITE | OBS_SOURCE_CAP_DISABLED | OBS_SOURCE_DEPRECATED)) &&
            qstrcmp(id, videoId) != 0;
 }
@@ -602,7 +606,7 @@ OBSSceneItem Mixer::item(const QString &id) const {
     return {};
 }
 void Mixer::select(const QString &id) {
-    if (!editable())
+    if (!editable() || !hasVideo(choices().value(id)))
         return;
     for (auto &i : items(scene(route.preview)))
         obs_sceneitem_select(i, itemId(i) == id && obs_sceneitem_visible(i));

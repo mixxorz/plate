@@ -137,7 +137,7 @@ void tick(void *data, float) {
         float silent[480] = {};
         a.data[1] = reinterpret_cast<uint8_t *>(silent);
         a.data[0] = reinterpret_cast<uint8_t *>(pcm);
-        if (obs_source_get_output_flags(t.source) & OBS_SOURCE_VIDEO)
+        if (qstrcmp(obs_source_get_unversioned_id(t.source), "plate_signal"))
             std::swap(a.data[0], a.data[1]);
         obs_source_output_audio(t.source, &a);
         t.stamp += 10000000;
@@ -594,6 +594,7 @@ void pointerEvent(QEvent::Type type, QPoint point) {
     if (type == QEvent::MouseButtonRelease)
         args << "mouseup" << "1";
     require(QProcess::execute("xdotool", args) == 0, "dock mouse input");
+    QApplication::sync();
 #else
     if (!pressed)
         return;
@@ -606,7 +607,9 @@ void pointerEvent(QEvent::Type type, QPoint point) {
 }
 void beginDrag(QWidget *from, QWidget *to, QPoint offset) {
     pressed = from;
-    auto *scroll = layers->findChild<QWidget *>("plate-layers")->findChild<QScrollArea *>();
+    auto *scroll = layouts->isAncestorOf(from)
+                       ? layouts->findChild<QWidget *>("plate-layouts")->findChild<QScrollArea *>()
+                       : layers->findChild<QWidget *>("plate-layers")->findChild<QScrollArea *>();
     scroll->ensureWidgetVisible(to, 2, 2);
     dropPoint = to->mapToGlobal(to->rect().center() + offset);
     pointerEvent(QEvent::MouseButtonPress, from->mapToGlobal(from->rect().center()));
@@ -682,25 +685,25 @@ void marquee(int row, QWidget *first) {
     pointerEvent(QEvent::MouseMove, dropPoint);
     releaseDrag();
 }
+bool selected(QAbstractButton *tile) { return tile->accessibleDescription().startsWith("Selected."); }
+void key(int code) {
+    QApplication::setActiveWindow(window);
+    auto *target = QApplication::focusWidget();
+    require(target, "dock focus");
+    QKeyEvent event(QEvent::KeyPress, code, Qt::NoModifier);
+    QApplication::sendEvent(target, &event);
+    QApplication::processEvents();
+}
+void modifier(QAbstractButton *tile, Qt::KeyboardModifier mod) {
+    QApplication::setActiveWindow(window);
+    auto p = tile->rect().center();
+    for (auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+        QMouseEvent e(type, p, tile->mapToGlobal(p), Qt::LeftButton,
+                      type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, mod);
+        QApplication::sendEvent(tile, &e);
+    }
+}
 void editTiles() {
-    auto selected = [](QToolButton *tile) { return tile->accessibleDescription().startsWith("Selected."); };
-    auto key = [](int code) {
-        QApplication::setActiveWindow(window);
-        auto *target = QApplication::focusWidget();
-        require(target, "Layers focus");
-        QKeyEvent event(QEvent::KeyPress, code, Qt::NoModifier);
-        QApplication::sendEvent(target, &event);
-        QApplication::processEvents();
-    };
-    auto modifier = [](QToolButton *tile, Qt::KeyboardModifier mod) {
-        QApplication::setActiveWindow(window);
-        auto p = tile->rect().center();
-        for (auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
-            QMouseEvent e(type, p, tile->mapToGlobal(p), Qt::LeftButton,
-                          type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, mod);
-            QApplication::sendEvent(tile, &e);
-        }
-    };
     widget<QSlider>("thumbnailSize")->setValue(4);
     duplicate(0, "Copy one");
     duplicate(0, "Copy two");
@@ -1226,8 +1229,9 @@ void arrange() {
     for (int row = 0; row < 3; ++row)
         action(row, "include");
     auto *empty = widget<QPushButton>("layout3");
-    require(!empty->isEnabled() && empty->accessibleName() == "Split screen" &&
-                !widget<QPushButton>("saveLayout")->isEnabled(),
+    empty->click();
+    require(selected(empty) && !empty->findChild<QLabel *>("tileCaption")->isEnabled() &&
+                empty->accessibleName() == "Split screen" && !widget<QPushButton>("saveLayout")->isEnabled(),
             "no empty layout recall, tally or save");
     for (int row = 0; row < 3; ++row)
         action(row, "include");
@@ -1512,6 +1516,164 @@ void portable(QString mode) {
     });
 }
 #endif
+void editGrid() {
+    auto button = [](int i) { return widget<QPushButton>("layout" + QString::number(i)); };
+    auto *first = button(0), *second = button(1), *third = button(2), *last = button(3);
+    require(first->x() == last->x() && last->y() > first->y(), "narrow layout grid");
+    modifier(first, Qt::ControlModifier);
+    modifier(third, Qt::ShiftModifier);
+    modifier(second, Qt::ControlModifier);
+    require(selected(first) && !selected(second) && selected(third), "layout range and toggle");
+    key(Qt::Key_Escape);
+    require(!selected(first) && !selected(third), "clear layout selection");
+    pressed = third->parentWidget();
+    dropPoint = last->mapToGlobal(last->rect().center());
+    pointerEvent(QEvent::MouseButtonPress, third->mapToGlobal(QPoint(5, -2)));
+    pointerEvent(QEvent::MouseMove, dropPoint);
+    releaseDrag();
+    require(selected(last) && selected(third) && !selected(second), "marquee from grid gap");
+    beginDrag(third, first, QPoint(-28, 0));
+    releaseDrag();
+    require(button(0)->accessibleName().startsWith("Spare") &&
+                button(1)->accessibleName().startsWith("Test") && selected(button(0)) &&
+                selected(button(1)) && button(2)->accessibleName().contains("Matches Preview"),
+            "group drag preserves order, selection and Preview");
+    key(Qt::Key_Backspace);
+    auto *box = dialog<QMessageBox>();
+    require(box->text().contains("2 selected layouts"), "one group confirmation");
+    box->button(QMessageBox::Yes)->click();
+    require(button(0)->accessibleName().startsWith("Mic") && button(1)->accessibleName().startsWith("Quiet"),
+            "remaining layouts");
+    auto *obs = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+    obs->resizeDocks({layouts, layers}, {520, 250}, Qt::Horizontal);
+    first = button(0);
+    second = button(1);
+    require(first->x() < second->x() && first->y() == second->y(), "wide layout grid");
+    beginDrag(second, first, QPoint(-24, 0));
+    releaseDrag();
+    require(button(0)->accessibleName().startsWith("Quiet") &&
+                button(1)->accessibleName().contains("Matches Preview"),
+            "reflowed drag leaves Mic staged");
+    obs->resizeDocks({layouts, layers}, {190, 540}, Qt::Horizontal);
+    obs->resizeDocks({layers}, {405}, Qt::Vertical);
+}
+// Global left, mic right. Both are native OBS inputs, only the mic is a tile.
+void audioTiles(int step = 0) {
+    static int prior;
+    const bool swap = qEnvironmentVariable("PLATE_AUDIO") == "on";
+    if (step) {
+        const bool audible = (step >= 3 && step <= 5) || step == 7;
+        const float peak = rightPeak;
+        blog(LOG_INFO, "[audio] tiles %d peak %.5f global blocks %d", step, peak, int(sound) - prior);
+        require(std::abs(peak - (audible ? .03125f : 0.f)) < .002f && sound > prior + 4 && !doubled,
+                "mic and global levels");
+    }
+    switch (step) {
+    case 0: {
+        click("setup");
+        click("addLayer");
+        OBSDataAutoRelease settings = obs_data_create();
+        obs_data_set_int(settings, "color", 0xffcc5522);
+        obs_data_set_int(settings, "width", 1280);
+        obs_data_set_int(settings, "height", 720);
+        OBSSourceAutoRelease fill = obs_source_create("color_source_v3", "Set", settings, nullptr);
+        enter("source", "Set");
+        click("addLayer");
+        click("addLayer");
+        take();
+        break;
+    }
+    case 1: {
+        if (swap)
+            click("setup");
+        {
+            std::lock_guard guard(frameLock);
+            reference = latest;
+            require(reference.pixelColor(90, 60).blue() > 140, "visible video behind mic");
+        }
+        widget<QSlider>("thumbnailSize")->setValue(4);
+        hoverAdd(1);
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        auto *create = menu ? menu->findChild<QAction *>("plate_mic") : nullptr;
+        require(create, "audio input in Add Source");
+        menu->hide();
+        create->trigger();
+        auto *name = dialog<QInputDialog>();
+        name->setTextValue("Presenter");
+        static_cast<QDialog *>(name)->accept();
+        OBSSourceAutoRelease mic = obs_get_source_by_name("Presenter");
+        require(mic && !obs_source_muted(mic), "created audio source");
+        obs_source_set_volume(mic, .5f);
+        auto *button = tile(1, "Presenter");
+        button->customContextMenuRequested(button->rect().center());
+        menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        require(menu && !menu->findChild<QAction *>("geometry") && menu->findChild<QAction *>("filters") &&
+                    !canvasTile(1, "Presenter").isNull(),
+                "audio icon, filters and no Edit Transform");
+        menu->hide();
+        action(0, "source");
+        auto *reuse = dialog<QInputDialog>();
+        require(!reuse->comboBoxItems().contains("House audio") &&
+                    reuse->comboBoxItems().contains("Presenter"),
+                "global device stays separate");
+        reuse->setTextValue("Presenter");
+        static_cast<QDialog *>(reuse)->accept();
+        click("clearLayer0");
+        enter("saveLayout", "Mic");
+        click("clearLayer1");
+        for (auto n : {"Quiet", "Spare", "Test"})
+            enter("saveLayout", n);
+        click("layout0");
+        editGrid();
+        break;
+    }
+    case 2:
+        require(tile(1, "Presenter")->accessibleName().contains("Used in Preview"), "mic recalled");
+        take(true, 250);
+        break;
+    case 3:
+        click("layout1");
+        tile(0, "Presenter")->click();
+        take(true, 250);
+        break;
+    case 4: {
+        click("layout1");
+        auto *mic = tile(1, "Presenter");
+        auto id = mic->objectName().mid(6);
+        beginDrag(mic, tile(0, "Presenter"), QPoint(20, 0));
+        releaseDrag();
+        require(widget<QToolButton>("shot0_" + id)->accessibleName().contains("Used in Program"),
+                "live audio drag");
+        action(0, "removeChoice");
+        dialog<QMessageBox>()->button(QMessageBox::Yes)->click();
+        click("layout0");
+        break;
+    }
+    case 5:
+        take();
+        break;
+    case 6:
+        tile(0, "Presenter")->click();
+        enter("saveLayout", "Return");
+        take(true, 250);
+        break;
+    case 7: {
+        {
+            std::lock_guard guard(frameLock);
+            require(!mismatch, "audio and layout edits leave video unchanged");
+            reference = {};
+        }
+        finish();
+        return;
+    }
+    }
+    QTimer::singleShot(1550, [step] {
+        require(rightPeak <= .033f, "no doubled mic through transition");
+        prior = sound;
+        rightPeak = 0;
+        QTimer::singleShot(480, [step] { audioTiles(step + 1); });
+    });
+}
 // The house tone lives on the left. Both video inputs supply the right channel.
 // Use a half-volume capture so replacing a movie, muting, or mixing it twice is observable.
 void audioStep(int step = 0) {
@@ -2042,11 +2204,35 @@ void start() {
     obs_add_raw_audio_callback(0, &ai, testAudio, nullptr);
     if (qEnvironmentVariableIsSet("PLATE_AUDIO")) {
         expectMovie = true;
+        if (qEnvironmentVariable("PLATE_AUDIO") == "reload") {
+            showDocks();
+            QTimer::singleShot(2200, [] {
+                OBSSourceAutoRelease mic = obs_get_source_by_name("Presenter");
+                require(mic && obs_source_get_volume(mic) == .5f && std::abs(rightPeak - .03125f) < .002f &&
+                            tile(0, "Presenter")->accessibleName().contains("Used in Program") &&
+                            widget<QPushButton>("layout0")->accessibleName().startsWith("Quiet"),
+                        "audio, source settings and layout order after restart");
+                click("layout0");
+                require(widget<QToolButton>("clearLayer0")->accessibleName().contains("Used in Preview"),
+                        "restored Quiet layout");
+                click("layout2");
+                require(tile(0, "Presenter")->accessibleName().contains("Used in Preview"),
+                        "restored mic selection");
+                mic = nullptr;
+                finish();
+            });
+            return;
+        }
         OBSSourceAutoRelease house = obs_source_create("plate_signal", "House audio", nullptr, nullptr);
         obs_set_output_source(1, house);
         showDocks();
         obs_frontend_set_preview_program_mode(true);
-        QTimer::singleShot(1000, [] { audioStep(); });
+        QTimer::singleShot(1000, [] {
+            if (qEnvironmentVariable("PLATE_AUDIO") == "1")
+                audioStep();
+            else
+                audioTiles();
+        });
         return;
     }
     if (qEnvironmentVariableIsSet("PLATE_RESTART")) {
@@ -2115,6 +2301,9 @@ bool obs_module_load() {
     info.create = [](obs_data_t *, obs_source_t *s) -> void * { return new Tone{s}; };
     info.destroy = [](void *d) { delete static_cast<Tone *>(d); };
     info.video_tick = tick;
+    obs_register_source(&info);
+    info.id = "plate_mic";
+    info.get_name = [](void *) { return "Rehearsal mic"; };
     obs_register_source(&info);
     info.id = "plate_camera";
     info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_CUSTOM_DRAW;

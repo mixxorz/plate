@@ -12,6 +12,9 @@ class Reorder final : public QObject {
     Surface &surface;
     QWidget *body;
     QScrollArea *scroll;
+    bool grid;
+    QSet<QString> &selection;
+    QString &anchor;
     QWidget *marker, *pressed = nullptr;
     QRubberBand *rubber;
     QTimer pan;
@@ -19,6 +22,8 @@ class Reorder final : public QObject {
     struct Tile {
         QString id;
         QWidget *button;
+        QString description;
+        QRect bounds(QWidget *body) const { return {button->mapTo(body, QPoint()), button->size()}; }
     };
     struct Row {
         QWidget *grip;
@@ -39,7 +44,7 @@ class Reorder final : public QObject {
     void click();
 
   public:
-    Reorder(Surface &, QWidget *);
+    Reorder(Surface &, QWidget *, QWidget *layoutGrid = nullptr);
     void lane(QWidget *);
     void tile(const QString &, QWidget *);
     void tail(QWidget *, QWidget *);

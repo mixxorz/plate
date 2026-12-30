@@ -39,7 +39,7 @@ void Monitor::update(const Mixer &m) {
             if (seen.contains(key))
                 continue;
             auto source = m.choices().value(c.id);
-            if (source) {
+            if (hasVideo(source)) {
                 seen.insert(key);
                 next.tiles.append(Tile{key, source});
             }

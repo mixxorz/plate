@@ -7,6 +7,9 @@
 namespace plate {
 QSize canvas();
 bool supported(obs_source_t *);
+inline bool hasVideo(obs_source_t *src) {
+    return src && (obs_source_get_output_flags(src) & OBS_SOURCE_VIDEO);
+}
 bool supportedType(const char *);
 void registerVideo();
 struct Routing {

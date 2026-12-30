@@ -108,7 +108,7 @@ def run_obs(root, cmd, cwd, env, data, label):
     ):
         print(text[-7000:], flush=True)
         raise RuntimeError(f"OBS failed ({child.returncode})")
-    if label == "audio":
+    if label == "audio" or str(label).startswith("mic-"):
         for line in dict.fromkeys(line.split("[audio] ")[-1] for line in text.splitlines() if "[audio] " in line):
             print("[audio]", line, flush=True)
     print(
@@ -186,6 +186,16 @@ def check(root, cmd, cwd, env, data):
             assert all(i["source_uuid"] == source["uuid"] for i in refs)
 
     for flag in ("off", "on"):
+        write_profile(root, swap=flag == "on")
+        run_obs(root, cmd, cwd, dict(env, PLATE_AUDIO=flag), data, f"mic-{flag}")
+        saved = json.loads((root / "basic/scenes/Rehearsal.json").read_text())
+        mic, = [s for s in saved["sources"] if s["name"] == "Presenter"]
+        stack = json.loads(saved["modules"]["plate"])
+        assert [p["name"] for p in stack["presets"]] == ["Quiet", "Mic", "Return"]
+        assert stack["layers"][0]["choices"][0]["source"] == mic["uuid"]
+        assert mic["volume"] == 0.5
+        if flag == "off":
+            run_obs(root, cmd, cwd, dict(env, PLATE_AUDIO="reload"), data, "mic-reload")
         write_profile(root, swap=flag == "on")
         run_obs(root, cmd, cwd, dict(env, PLATE_SWAP=flag), data, f"swap-{flag}")
         saved = json.loads((root / "basic/scenes/Rehearsal.json").read_text())

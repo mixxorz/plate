@@ -63,6 +63,7 @@ using Layout = QMap<QString, QString>;
 struct Preset {
     QString name;
     Layout layout;
+    QString id = uid(); // Session identity for selection across reorder and rename.
 };
 struct Stack {
     QList<Layer> layers; // top first
