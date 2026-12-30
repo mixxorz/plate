@@ -1,6 +1,5 @@
 #include "reorder.hpp"
 #include "surface.hpp"
-#include <QAbstractButton>
 #include <QApplication>
 #include <QMouseEvent>
 #include <QScrollBar>
@@ -45,7 +44,8 @@ void Reorder::lane(QWidget *w) {
     w->installEventFilter(this);
     w->setCursor(Qt::OpenHandCursor);
 }
-void Reorder::tile(const QString &id, QWidget *w) {
+void Reorder::tile(const QString &id, QAbstractButton *w) {
+    w->setCheckable(true);
     rows.last().tiles.append({id, w, w->accessibleDescription()});
     w->installEventFilter(this);
 }
@@ -68,11 +68,7 @@ void Reorder::select(const QSet<QString> &ids) {
     for (const auto &lane : rows)
         for (const auto &tile : lane.tiles) {
             bool on = ids.contains(tile.id);
-            auto *caption = tile.button->findChild<QLabel *>("tileCaption");
-            if (caption->autoFillBackground() == on)
-                continue;
-            caption->setAutoFillBackground(on);
-            caption->setForegroundRole(on ? QPalette::HighlightedText : QPalette::WindowText);
+            tile.button->setChecked(on);
             tile.button->setAccessibleDescription(on ? ("Selected. " + tile.description).trimmed()
                                                      : tile.description);
         }

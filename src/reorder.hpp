@@ -1,4 +1,5 @@
 #pragma once
+#include <QAbstractButton>
 #include <QRubberBand>
 #include <QScrollArea>
 #include <QSet>
@@ -21,7 +22,7 @@ class Reorder final : public QObject {
     int bank;
     struct Tile {
         QString id;
-        QWidget *button;
+        QAbstractButton *button;
         QString description;
         QRect bounds(QWidget *body) const { return {button->mapTo(body, QPoint()), button->size()}; }
     };
@@ -46,7 +47,7 @@ class Reorder final : public QObject {
   public:
     Reorder(Surface &, QWidget *, QWidget *layoutGrid = nullptr);
     void lane(QWidget *);
-    void tile(const QString &, QWidget *);
+    void tile(const QString &, QAbstractButton *);
     void tail(QWidget *, QWidget *);
     void restore();
     void cancel();

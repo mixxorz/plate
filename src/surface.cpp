@@ -88,7 +88,6 @@ class LayoutName final : public QLabel {
   public:
     explicit LayoutName(const QString &title) : name(title) {
         setObjectName("tileCaption");
-        setBackgroundRole(QPalette::Highlight);
         setTextFormat(Qt::PlainText);
         setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -206,6 +205,9 @@ QPushButton *optionsButton(const QString &name) {
     auto *button = new QPushButton;
     button->setProperty("themeID", "menuIconSmall"); // OBS 30
     button->setProperty("class", "icon-dots-vert");
+    // Let the layout button paint one continuous background beneath the menu icon.
+    button->setStyleSheet(
+        "QPushButton:!hover:!pressed:!focus { background: transparent; border-color: transparent; }");
     button->setFixedWidth(28);
     button->setAccessibleName(name + " options");
     button->setToolTip("Layout options");
@@ -260,7 +262,6 @@ QLabel *tileFace(QToolButton *btn, const QString &name, int scale) {
     auto *label = new QLabel;
     label->setAttribute(Qt::WA_TransparentForMouseEvents);
     label->setObjectName("tileCaption");
-    label->setBackgroundRole(QPalette::Highlight);
     tileCaption(btn, label, name, picture->width());
     body->addWidget(label, 1);
     btn->setFixedSize(body->sizeHint());
