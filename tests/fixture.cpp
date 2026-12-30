@@ -1015,11 +1015,11 @@ void wideView() {
         QTimer::singleShot(350, [] {
 #ifdef __linux__
             auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
-            require(menu && menu->actions().size() == 4 &&
+            require(menu && menu->findChild<QAction *>("layerColor") &&
                         menu->actions().first()->text() == "Collapse Layer" &&
                         menu->findChild<QAction *>("include")->isChecked() &&
                         !menu->findChild<QAction *>("remove")->isEnabled(),
-                    "grip menu has only collapse, hold and protected removal");
+                    "grip menu offers color, collapse, hold and protected removal");
             screenshot("Plate-Layer-Menu");
             menu->close();
 #endif
