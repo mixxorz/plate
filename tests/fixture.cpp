@@ -622,6 +622,9 @@ void beginDrag(QWidget *from, QWidget *to, QPoint offset) {
     auto *scroll = layouts->isAncestorOf(from)
                        ? layouts->findChild<QWidget *>("plate-layouts")->findChild<QScrollArea *>()
                        : layers->findChild<QWidget *>("plate-layers")->findChild<QScrollArea *>();
+    // Opening a group scrolls a narrow dock to the right. Bring both
+    // endpoints into view before sending a real desktop drag.
+    scroll->ensureWidgetVisible(from, 2, 2);
     scroll->ensureWidgetVisible(to, 2, 2);
     dropPoint = to->mapToGlobal(to->rect().center() + offset);
     pointerEvent(QEvent::MouseButtonPress, from->mapToGlobal(from->rect().center()));
@@ -2111,6 +2114,8 @@ void movePair(bool swap, QString margin) {
                     tile(1, "Red")->click(); // Ungroup leaves both selected for editing.
                     beginDrag(tile(1, "Red"), tile(1, "Blue"), QPoint(20, 0));
                     releaseDrag();
+                    require(tile(1, "Blue")->x() < tile(1, "Red")->x(),
+                            "ungrouped drag restores red above blue");
                     deletePair(swap, swap ? pair : covered, margin);
                 });
             });
@@ -2538,6 +2543,9 @@ void directSwitch(int step = 0) {
             OBSSourceAutoRelease tr = obs_get_output_source(0);
             OBSSourceAutoRelease dst = obs_transition_get_source(tr, OBS_TRANSITION_SOURCE_B);
             require(dst, "second click during blend");
+            require(tile(0, step == 2 ? "Red" : "Blue")->accessibleName().contains("Used in Program") &&
+                        !tile(0, "Green")->accessibleName().contains("Program"),
+                    "live tally stable during blend");
             blog(LOG_INFO, "[live] attempt %s at %.3f", step == 2 ? "Green" : "Clear",
                  obs_transition_get_time(tr));
             press(step == 2 ? tile(0, "Green") : widget<QToolButton>("clearLayer0"));
