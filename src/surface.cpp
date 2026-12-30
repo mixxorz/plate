@@ -151,6 +151,7 @@ class Disclosure final : public QToolButton {
     }
 };
 class GroupStrip final : public QWidget {
+    static constexpr int side = 4, top = 2, padding = 7, gap = 6;
     QVariantAnimation motion;
     QList<QWidget *> children;
     int closed, open;
@@ -159,11 +160,13 @@ class GroupStrip final : public QWidget {
             return;
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
-        auto color = palette().color(QPalette::Text);
-        color.setAlpha(26);
-        p.setPen(Qt::NoPen);
-        p.setBrush(color);
-        p.drawRoundedRect(rect(), 5, 5);
+        // Keep a neutral surface even over a tinted lane. Only the tiles
+        // themselves use Preview and Program colors.
+        const bool dark = palette().color(QPalette::Window).lightness() < 128;
+        p.setPen(dark ? QColor(153, 158, 169) : QColor(111, 117, 129));
+        p.setBrush(dark ? QColor(85, 90, 102) : QColor(194, 199, 209));
+        auto frame = QRectF(rect()).adjusted(side + .5, top + .5, -side - .5, -top - .5);
+        p.drawRoundedRect(frame, 8, 8);
     }
     void showMembers(bool on) {
         for (auto *w : children)
@@ -175,7 +178,7 @@ class GroupStrip final : public QWidget {
     GroupStrip(QToolButton *head, const QList<QWidget *> &members, bool expanded, QScrollArea *area)
         : children(members) {
         head->setParent(this);
-        head->move(3, 2);
+        head->move(side + padding, top + padding);
         // One native button owns the full card, including the tally. Reserve
         // space for the disclosure without resizing the canvas or its label.
         constexpr int gutter = 20;
@@ -185,13 +188,13 @@ class GroupStrip final : public QWidget {
         head->setFixedWidth(head->width() + gutter);
         arrow = new Disclosure(head);
         arrow->setGeometry(head->width() - gutter - 3, 3, gutter, head->height() - 6);
-        setFixedHeight(head->height() + 4);
-        closed = head->width() + 6;
-        open = closed + 3;
+        setFixedHeight(head->height() + 2 * (top + padding));
+        closed = head->width() + 2 * (side + padding);
+        open = closed;
         for (auto *child : members) {
             child->setParent(this);
-            child->move(open, 2);
-            open += child->width() + 5;
+            child->move(open - side - padding + gap, top + padding);
+            open += child->width() + gap;
         }
         motion.setDuration(155);
         motion.setEasingCurve(QEasingCurve::OutCubic);
