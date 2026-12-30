@@ -2339,10 +2339,16 @@ void directSwitch(int step = 0) {
     auto press = [](QToolButton *b) {
         auto *view = layers->findChild<QWidget *>("plate-layers")->findChild<QScrollArea *>();
         view->ensureWidgetVisible(b, 2, 2);
+#ifdef __linux__
         pressed = b;
         dropPoint = b->mapToGlobal(b->rect().center());
         pointerEvent(QEvent::MouseButtonPress, dropPoint);
         releaseDrag();
+#else
+        // Send the native Qt press/release pair without draining a slow
+        // renderer's entire event queue before arming the 100 ms probe.
+        modifier(b, Qt::NoModifier);
+#endif
     };
     switch (step) {
     case 0: {
@@ -2413,7 +2419,14 @@ void directSwitch(int step = 0) {
     }
     case 5: {
         makeGroup(0, "Red", "Host", "Presenter");
-        click("expandGroup");
+        auto *head = groupButton(0);
+        auto *arrow = head->findChild<QToolButton *>("expandGroup");
+        auto *canvas = head->findChild<QLabel *>("canvas");
+        auto *other = tile(0, "Blue")->findChild<QLabel *>("canvas");
+        require(arrow && canvas && other && head->rect().contains(arrow->geometry()) &&
+                    !canvas->geometry().intersects(arrow->geometry()) && canvas->size() == other->size(),
+                "group disclosure beside unchanged canvas inside card");
+        press(arrow);
         setTransition(false, 0);
         break;
     }
@@ -2439,7 +2452,7 @@ void directSwitch(int step = 0) {
         enter("saveLayout", "Presenter");
         screenshot("Plate-Live-Group");
         auto *head = groupButton(0);
-        head->parentWidget()->findChild<QToolButton *>("expandGroup")->click();
+        press(head->findChild<QToolButton *>("expandGroup"));
         obs_frontend_set_preview_program_mode(true);
         break;
     }
@@ -2538,17 +2551,20 @@ void directSwitch(int step = 0) {
             sampleRamp = true;
             strayFrame = false;
         }
+        QPointer<QToolButton> origin = tile(0, step == 2 ? "Red" : "Blue"), green = tile(0, "Green");
+        QPointer<QToolButton> busy = step == 2 ? green.data() : widget<QToolButton>("clearLayer0");
         press(tile(0, step == 2 ? "Blue" : "Red"));
-        QTimer::singleShot(100, [=] {
+        QTimer::singleShot(100, Qt::PreciseTimer, [=] {
             OBSSourceAutoRelease tr = obs_get_output_source(0);
             OBSSourceAutoRelease dst = obs_transition_get_source(tr, OBS_TRANSITION_SOURCE_B);
             require(dst, "second click during blend");
-            require(tile(0, step == 2 ? "Red" : "Blue")->accessibleName().contains("Used in Program") &&
-                        !tile(0, "Green")->accessibleName().contains("Program"),
+            require(origin && green && busy && origin->isVisible() && busy->isVisible() &&
+                        origin->accessibleName().contains("Used in Program") &&
+                        !green->accessibleName().contains("Program"),
                     "live tally stable during blend");
             blog(LOG_INFO, "[live] attempt %s at %.3f", step == 2 ? "Green" : "Clear",
                  obs_transition_get_time(tr));
-            press(step == 2 ? tile(0, "Green") : widget<QToolButton>("clearLayer0"));
+            press(busy);
         });
     }
     QTimer::singleShot(780, [step] {
