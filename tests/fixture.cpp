@@ -127,6 +127,10 @@ void tick(void *data, float) {
     auto now = os_gettime_ns();
     if (!t.stamp || t.stamp + 1000000000 < now)
         t.stamp = now;
+    // Simulate a slow video-driven input. Its muted pre-fader signal
+    // should stay gray between batches, while the actual mix stays silent.
+    if (obs_source_muted(t.source) && now < t.stamp + 150000000)
+        return;
     while (t.stamp < now) {
         float pcm[480];
         // Constant mic samples make the two independent inputs additive

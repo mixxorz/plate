@@ -59,6 +59,8 @@ struct Meters::Input {
     obs_volmeter_t *meter = nullptr;
     QList<QPointer<Strip>> views;
     std::atomic<float> peaks[2]{{-60.f}, {-60.f}};
+    std::atomic_bool received{false};
+    int gaps = 0;
     float previous[2]{-60, -60};
     static void sample(void *data, const float *, const float *, const float *input) {
         auto &self = *static_cast<Input *>(data);
@@ -67,6 +69,7 @@ struct Meters::Input {
             if (input[i] > peak.load(std::memory_order_relaxed))
                 peak.store(input[i], std::memory_order_relaxed);
         }
+        self.received = true;
     }
     explicit Input(obs_source_t *src) : source(src) {}
     ~Input() { detach(); }
@@ -75,6 +78,8 @@ struct Meters::Input {
             obs_volmeter_remove_callback(meter, sample, this);
             obs_volmeter_destroy(meter);
             meter = nullptr;
+            received = false;
+            gaps = 0;
             for (int i = 0; i < 2; ++i) {
                 previous[i] = -60;
                 peaks[i] = -60;
@@ -94,19 +99,23 @@ struct Meters::Input {
             }
             obs_volmeter_add_callback(meter, sample, this);
         }
-        // Two short intervals cover uneven callback timing without
-        // leaving a frozen reading after playback stops.
-        float db[2];
+        // Video-driven inputs can deliver several audio blocks together.
+        // Bridge gaps up to 250 ms, but honor actual silence immediately.
+        if (received.exchange(false))
+            gaps = 0;
+        else if (gaps < 5)
+            ++gaps;
         for (int i = 0; i < 2; ++i) {
-            const float current = peaks[i].exchange(-60);
-            db[i] = qMax(current, previous[i]);
-            previous[i] = current;
+            if (!gaps)
+                previous[i] = peaks[i].exchange(-60);
+            else if (gaps == 5)
+                previous[i] = -60;
         }
         int bars = qBound(1, obs_volmeter_get_nr_channels(meter), 2);
         bool muted = obs_source_muted(source);
         for (const auto &view : views)
             if (view && view->isVisible())
-                view->display(bars, muted, db);
+                view->display(bars, muted, previous);
     }
 };
 Meters::Meters() {
