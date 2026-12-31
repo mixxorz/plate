@@ -86,19 +86,23 @@ def run_obs(root, cmd, cwd, env, data, label):
     log = data / f"obs-{label}.log"
     old = set((root / "logs").glob("*.txt"))
     with log.open("wb") as f:
-        child = subprocess.run(
-            [
-                *cmd,
-                "--multi",
-                "--disable-updater",
-                "--disable-shutdown-check",
-            ],
-            cwd=cwd,
-            env=env,
-            stdout=f,
-            stderr=subprocess.STDOUT,
-            timeout=300 if sys.platform == "darwin" else 180,
-        )
+        try:
+            child = subprocess.run(
+                [
+                    *cmd,
+                    "--multi",
+                    "--disable-updater",
+                    "--disable-shutdown-check",
+                ],
+                cwd=cwd,
+                env=env,
+                stdout=f,
+                stderr=subprocess.STDOUT,
+                timeout=300 if sys.platform == "darwin" else 180,
+            )
+        except subprocess.TimeoutExpired:
+            print(log.read_text(errors="replace")[-7000:], flush=True)
+            raise
     text = log.read_text(errors="replace")
     for file in set((root / "logs").glob("*.txt")) - old:
         text += file.read_text(errors="replace")

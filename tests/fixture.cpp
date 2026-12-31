@@ -320,17 +320,22 @@ void answer(QString text, QString label, QString shot = {}) {
 void plateMode(bool on) {
     auto *action = window->findChild<QAction *>("plateMode");
     require(action && action->isCheckable(), "Tools > Plate Mode");
+    // Qt deliberately ignores QMessageBox window titles on macOS.
+    // Limit the responder to this action's nested modal event loop.
+    QObject enabling;
     if (on && !action->isChecked())
-        QTimer::singleShot(0, window, [] {
+        QTimer::singleShot(35, &enabling, [] {
             auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
-            if (box && box->windowTitle() == "Set up Plate") {
-                require(box->defaultButton() == box->button(QMessageBox::Cancel), "setup cancel default");
-                for (auto *button : box->buttons())
-                    if (button->text() == "Continue") {
-                        button->click();
-                        break;
-                    }
-            }
+            if (!box)
+                return;
+            require(box->text().contains("[Plate] Scene A"), "setup confirmation: " + box->text());
+            require(box->defaultButton() == box->button(QMessageBox::Cancel), "setup cancel default");
+            for (auto *button : box->buttons())
+                if (button->text().remove('&') == "Continue") {
+                    button->click();
+                    return;
+                }
+            require(false, "setup Continue button");
         });
     if (action->isChecked() != on)
         action->trigger();
@@ -2180,7 +2185,7 @@ void swapTake(int pass) {
             QTimer::singleShot(120, [=] {
                 auto *obs = static_cast<QMainWindow *>(obs_frontend_get_main_window());
                 obs->resizeDocks({layouts, layers}, {520, 250}, Qt::Horizontal);
-    QApplication::sync(); // Allow the viewport to settle before computing the next pointer path.
+                QApplication::sync(); // Allow the viewport to settle before computing the next pointer path.
             });
 #endif
         QTimer::singleShot(1750, [=] {
