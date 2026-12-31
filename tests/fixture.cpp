@@ -831,6 +831,12 @@ void editTiles() {
                 tile(0, "Field")->accessibleName().contains("Active in Preview"),
             "marquee preserves preview");
     auto *head = groupButton(1);
+    auto *plainGrip = widget<QLabel>("layerGrip0");
+    auto *groupGrip = widget<QLabel>("layerGrip1");
+    require(plainGrip->height() == groupGrip->height() &&
+                head->mapToGlobal(QPoint()).y() ==
+                    widget<QToolButton>("clearLayer1")->mapToGlobal(QPoint()).y(),
+            "grouped and plain lanes align");
     const auto before = head->geometry();
     screenshot("Plate-Before");
     beginDrag(first, head, {-head->width() / 2 + 5, 0});

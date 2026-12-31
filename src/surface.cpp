@@ -148,8 +148,10 @@ class Disclosure final : public QToolButton {
         setObjectName("expandGroup");
     }
 };
+// Every expanded lane reserves the same space for a group border.
+constexpr int lanePadding = 6;
 class GroupStrip final : public QWidget {
-    static constexpr int side = 4, top = 2, padding = 7, gap = 6;
+    static constexpr int side = 4, padding = 7, gap = 6;
     QVariantAnimation motion;
     QList<QWidget *> children;
     int closed, open;
@@ -163,7 +165,7 @@ class GroupStrip final : public QWidget {
         const bool dark = palette().color(QPalette::Window).lightness() < 128;
         p.setPen(dark ? QColor(153, 158, 169) : QColor(111, 117, 129));
         p.setBrush(dark ? QColor(85, 90, 102) : QColor(194, 199, 209));
-        auto frame = QRectF(rect()).adjusted(side + .5, top + .5, -side - .5, -top - .5);
+        auto frame = QRectF(rect()).adjusted(side + .5, .5, -side - .5, -.5);
         p.drawRoundedRect(frame, 8, 8);
     }
     void showMembers(bool on) {
@@ -176,7 +178,7 @@ class GroupStrip final : public QWidget {
     GroupStrip(QToolButton *head, const QList<QWidget *> &members, bool expanded, QScrollArea *area)
         : children(members) {
         head->setParent(this);
-        head->move(side + padding, top + padding);
+        head->move(side + padding, lanePadding);
         // One native button owns the full card, including the tally. Reserve
         // space for the disclosure without resizing the canvas or its label.
         constexpr int gutter = 20;
@@ -186,12 +188,12 @@ class GroupStrip final : public QWidget {
         head->setFixedWidth(head->width() + gutter);
         arrow = new Disclosure(head);
         arrow->setGeometry(head->width() - gutter - 3, 3, gutter, head->height() - 6);
-        setFixedHeight(head->height() + 2 * (top + padding));
+        setFixedHeight(head->height() + 2 * lanePadding);
         closed = head->width() + 2 * (side + padding);
         open = closed;
         for (auto *child : members) {
             child->setParent(this);
-            child->move(open - side - padding + gap, top + padding);
+            child->move(open - side - padding + gap, lanePadding);
             open += child->width() + gap;
         }
         motion.setDuration(155);
@@ -1032,6 +1034,7 @@ void Surface::draw() {
         clear->setObjectName("clearLayer" + QString::number(row));
         auto *icon = tileFace(clear, "Clear", s.thumbnailScale);
         icon->setPixmap(clearIcon(icon->size()));
+        line->addStrut(clear->height() + 2 * lanePadding);
         line->addWidget(clear);
         connect(clear, &QToolButton::clicked, this, [this, id] {
             selection.clear();
