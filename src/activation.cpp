@@ -27,12 +27,14 @@ bool confirm(QWidget *parent, QString title, QString text, QString proceed) {
 // OBS 31–33 keep both flags in OBSBasic, save them at shutdown and create
 // the translated actions afresh for each invocation. Use those handlers
 // without accessing private OBS symbols or writing stale preferences.
-bool StudioOptions::apply(QAction *action, QWidget *window) {
+void StudioOptions::watch(QAction *action, QWidget *window) {
     mode = action;
     main = window;
     qApp->installEventFilter(this);
-    if (!obs_frontend_preview_program_mode_active())
-        return true;
+}
+bool StudioOptions::apply() {
+    if (!main || !mode)
+        return false;
     for (auto *bar : main->findChildren<QSlider *>()) {
         if (bar->property("class") != "slider-tbar" && bar->maximum() != 1023)
             continue;
@@ -65,8 +67,11 @@ bool StudioOptions::eventFilter(QObject *obj, QEvent *e) {
     if (actions.size() != 3 ||
         actions[0]->text() != obs_frontend_get_locale_string("QuickTransitions.DuplicateScene") ||
         actions[1]->text() != obs_frontend_get_locale_string("QuickTransitions.EditProperties") ||
-        actions[2]->text() != obs_frontend_get_locale_string("QuickTransitions.SwapScenes"))
+        actions[2]->text() != obs_frontend_get_locale_string("QuickTransitions.SwapScenes")) {
+        if (configuring)
+            QTimer::singleShot(0, menu, &QMenu::close);
         return false;
+    }
     if (configuring) {
         menu->setAttribute(Qt::WA_DontShowOnScreen);
         QTimer::singleShot(0, menu, [this, menu, actions] {
@@ -92,6 +97,7 @@ bool StudioOptions::eventFilter(QObject *obj, QEvent *e) {
         if (original->isChecked() != (i == 0))
             continue;
         auto *gate = new QAction(original->text(), menu);
+        gate->setToolTip(original->toolTip());
         gate->setCheckable(true);
         gate->setChecked(original->isChecked());
         gate->setEnabled(original->isEnabled());
@@ -113,8 +119,8 @@ bool StudioOptions::eventFilter(QObject *obj, QEvent *e) {
     return false;
 }
 
-static void checkUpdate(QWidget *parent) {
-    auto *net = new QNetworkAccessManager(parent);
+static void checkUpdate(QWidget *parent, QObject *owner) {
+    auto *net = new QNetworkAccessManager(owner);
     QNetworkRequest request(QUrl("https://api.github.com/repos/mixxorz/plate/releases/latest"));
     request.setRawHeader("User-Agent", "Plate/" PLATE_VERSION);
     request.setTransferTimeout(10000);
@@ -160,7 +166,7 @@ static void checkUpdate(QWidget *parent) {
         QMessageBox::information(parent, title, "No compatible update available.");
     });
 }
-bool recover(QWidget *main, const QByteArray &data) {
+bool recover(QWidget *main, const QByteArray &data, QObject *owner) {
     QMessageBox box(QMessageBox::Warning, "Recover Plate",
                     "Could not read the saved Plate configuration. Update Plate or reset its configuration "
                     "for this scene collection.",
@@ -170,7 +176,7 @@ bool recover(QWidget *main, const QByteArray &data) {
     box.setDefaultButton(QMessageBox::Cancel);
     box.exec();
     if (box.clickedButton() == check)
-        checkUpdate(main);
+        checkUpdate(main, owner);
     if (box.clickedButton() != reset ||
         !confirm(main, "Reset Plate",
                  "Remove Plate scenes, layers, tiles and layouts from this scene collection?", "Reset Plate"))

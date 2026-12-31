@@ -1,6 +1,5 @@
 #include "mixer.hpp"
 #include <QCoreApplication>
-#include <QFile>
 #include <QThread>
 #include <algorithm>
 #include <cmath>
@@ -201,7 +200,7 @@ void Mixer::initialize() {
 // the same private metadata but must never become a write target.
 bool Mixer::write(int bank) {
     auto target = scene(bank);
-    if (!target || obs_source_active(target) || route.program == bank) {
+    if (!target || obs_source_active(target) || (route.program == bank && !route.duplicate)) {
         blog(LOG_ERROR, "[Plate 06] Bank %d unavailable or active", bank);
         error = "Cannot prepare the scene. Error code: 06.";
         return false;
@@ -390,6 +389,11 @@ OBSSceneItem Mixer::item(const QString &id) const {
     };
     if ((!route.studio || !inputs.contains(id)) && route.program >= 0 && findCue(state.program, id))
         return find(route.program);
+    if (route.studio && route.preview >= 0 && inputs.contains(id)) {
+        auto current = find(route.preview);
+        if (current)
+            return current;
+    }
     auto target = find(1 - state.live);
     if (!target && !route.studio && route.program >= 0)
         return find(route.program);
@@ -581,14 +585,12 @@ bool Mixer::sync() {
         changed |= state.retireRemoved();
         // Never move the monitors on activation. On a native Take, OBS
         // has already applied Swap before the frontend stop boundary.
-        if (route.program >= 0 && route.preview == route.program) {
-            if (changed || resuming || entering) {
-                state.reset();
-                state.completeGroups();
-                if ((took || entering) && route.duplicate && write(1 - state.live)) {
-                    obs_frontend_set_current_preview_scene(scene(1 - state.live));
-                    route.preview = 1 - state.live;
-                }
+        if (route.program >= 0 && route.preview == route.program && (took || entering)) {
+            state.reset();
+            state.completeGroups();
+            if (route.duplicate && write(1 - state.live)) {
+                obs_frontend_set_current_preview_scene(scene(1 - state.live));
+                route.preview = 1 - state.live;
             }
         } else if (took && route.preview < 0) {
             // Swap returned an ordinary scene. The first Plate edit should
@@ -601,7 +603,11 @@ bool Mixer::sync() {
         if (route.program < 0 && route.preview >= 0)
             state.live = 1 - route.preview;
         following = offAir();
-        if (following)
+        // Studio can display the public scene in Preview while a private
+        // snapshot of that same scene is on air. Adopt actual edits on
+        // re-entry, then use the other bank on the first Plate cue.
+        if (following || (route.duplicate && route.preview >= 0 && route.preview == route.program &&
+                          !obs_source_active(pre)))
             changed |= read(scene(route.preview), state.preview, true);
     }
     if (!state.scenes[0].isEmpty())
@@ -669,6 +675,13 @@ bool Mixer::stage(const std::function<void(Stack &)> &edit, bool cue) {
     // must never interrupt a blend.
     if (dst && !take)
         return false;
+    if (dst) {
+        for (const auto &c : next.preview) {
+            const auto src = inputs.value(c.choice);
+            if (!src || obs_source_removed(src))
+                return false;
+        }
+    }
     const int bank = 1 - next.live;
     auto spare = scene(bank);
     if (!spare)
@@ -699,7 +712,7 @@ bool Mixer::stage(const std::function<void(Stack &)> &edit, bool cue) {
         return false;
     }
     if (route.studio) {
-        if (cue && route.preview != bank) {
+        if ((cue || state.preview != old) && route.preview != bank) {
             obs_frontend_set_current_preview_scene(spare);
             following = true;
         }

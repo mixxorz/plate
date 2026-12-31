@@ -277,10 +277,6 @@ class SourceTail final : public QLabel {
         else
             QLabel::keyPressEvent(e);
     }
-    void paintEvent(QPaintEvent *e) override {
-        if (add->isHidden())
-            QLabel::paintEvent(e);
-    }
 
   public:
     QPushButton *add;
@@ -407,11 +403,6 @@ QLabel *tileFace(QToolButton *btn, const QString &name, int scale) {
 bool isMovie(const QString &path) {
     static const QStringList video{"mp4", "mov", "mkv", "m4v", "avi", "webm"};
     return video.contains(QFileInfo(path).suffix().toLower());
-}
-const Bus *bus(const Stack &s, int id) {
-    if (id < 0)
-        return nullptr;
-    return id == s.live ? &s.program : &s.preview;
 }
 } // namespace
 Surface::Panel Surface::panel(QString add) {
@@ -578,7 +569,7 @@ void Surface::setMode(bool active) {
     auto session = std::make_unique<Mixer>();
     if (!saved.isEmpty() && !session->state.load(saved)) {
         mode->setChecked(false);
-        if (recover(main, saved)) {
+        if (recover(main, saved, this)) {
             saved.clear();
             obs_frontend_save();
         }
@@ -614,6 +605,7 @@ void Surface::setMode(bool active) {
         p.root->show();
         p.root->raise();
     };
+    options.watch(mode, main);
     main->installEventFilter(this);
     layers.root->installEventFilter(this);
     layouts.root->installEventFilter(this);
@@ -634,7 +626,7 @@ bool Surface::ensureOptions() {
         return true;
     studioChecked = true;
     auto *main = static_cast<QWidget *>(obs_frontend_get_main_window());
-    if (options.apply(mode, main))
+    if (options.apply())
         return true;
     blog(LOG_ERROR, "[Plate 13] Cannot access OBS Studio Mode duplication actions");
     mode->setChecked(false);
@@ -642,6 +634,8 @@ bool Surface::ensureOptions() {
     return false;
 }
 void Surface::fail(QString title, QString text) {
+    if (auto *open = qobject_cast<QMessageBox *>(editor.data()); open && open->text() == text)
+        return;
     auto *d = new QMessageBox(QMessageBox::Warning, title, text, QMessageBox::Ok, layers.root);
     d->setTextFormat(Qt::PlainText);
     editor = d;
@@ -723,10 +717,12 @@ void Surface::tbarMoved() {
 void Surface::transitionStopped() {
     if (!mix)
         return;
-    if (gestures)
-        gestures->cancel();
-    if (gridGestures)
-        gridGestures->cancel();
+    if (mix->route.studio) {
+        if (gestures)
+            gestures->cancel();
+        if (gridGestures)
+            gridGestures->cancel();
+    }
     mix->transitionStopped();
     // The video-stop event sometimes precedes the final audio mix.
     // Wait for both buses to settle before changing either tally.
@@ -835,7 +831,8 @@ void Surface::updatePicture(const Thumbnail &tile) {
 void Surface::stage(const std::function<void(Stack &)> &edit, bool cue) {
     if (!mix)
         return;
-    mix->stage(edit, cue);
+    if (mix->stage(edit, cue) && !mix->route.busy)
+        obs_frontend_save();
     if (!mix->error.isEmpty())
         fail("Edit tiles", std::exchange(mix->error, QString()));
     draw();
@@ -943,9 +940,8 @@ void Surface::draw() {
     layers.status->setText("Drop an image or video, or add a new layer.");
     layers.status->setVisible(s.layers.isEmpty());
     layouts.status->hide();
-    auto *preview = bus(s, r.preview), *program = bus(s, r.program);
-    if (r.preview == r.program)
-        preview = nullptr;
+    auto *preview = r.studio && r.preview >= 0 && r.duplicate ? &s.preview : nullptr;
+    auto *program = r.program >= 0 ? &s.program : nullptr;
     const Bus empty;
     const auto &draft = r.studio ? empty : s.program;
     auto *body = rows->parentWidget();
@@ -1163,7 +1159,7 @@ void Surface::draw() {
         tail->setAccessibleName(QString("Add source to layer %1").arg(row + 1));
         auto *add = tail->add;
         add->setObjectName("addSource" + QString::number(row));
-        add->setAccessibleName(tail->accessibleName());
+        add->setAccessibleName("Add source");
         connect(add, &QPushButton::clicked, this,
                 [=] { sourceMenu(id, add->mapToGlobal(add->rect().bottomLeft())); });
         if (gestures)
@@ -1346,9 +1342,8 @@ void Surface::tileMenu(QString id, QPoint point, QString choice) {
 
     auto selected = visible(s.layers.at(i), s.preview);
     if (auto *ch = s.layers.at(i).find(choice)) {
-        const bool staged =
-            selected.contains(choice) &&
-            (!mix->route.studio || (mix->route.preview >= 0 && mix->route.preview != mix->route.program));
+        const bool staged = selected.contains(choice) &&
+                            (!mix->route.studio || (mix->route.preview >= 0 && mix->route.duplicate));
         const bool video = hasVideo(mix->choices().value(choice));
         if (video)
             menuAction(m, "geometry", "Edit Transform…", [=] {
@@ -1712,6 +1707,8 @@ void Surface::dropFiles(const QStringList &paths, const QPoint &pos) {
             int row = mix->state.order().indexOf(id);
             auto *line = row < 0 ? nullptr : body->layout()->itemAt(row);
             if (line && line->geometry().contains(QPoint(label->x(), y))) {
+                if (mix->state.layers.at(row).collapsed)
+                    return;
                 target = id;
                 break;
             }
@@ -1733,7 +1730,8 @@ void Surface::dropFiles(const QStringList &paths, const QPoint &pos) {
         }
         OBSSourceAutoRelease source =
             obs_source_create(movie ? "ffmpeg_source" : "image_source", name.toUtf8(), data, nullptr);
-        if (!source || (!movie && (!obs_source_get_width(source) || !obs_source_get_height(source)))) {
+        if (!source || !file.isFile() || !file.isReadable() ||
+            (!movie && (!obs_source_get_width(source) || !obs_source_get_height(source)))) {
             blog(LOG_ERROR, "[Plate 04] Cannot load %s", qPrintable(path));
             fail("Add source", "Cannot open “" + file.fileName() + "”. Error code: 04.");
             continue;

@@ -5,7 +5,7 @@
 
 namespace plate {
 bool confirm(QWidget *parent, QString title, QString text, QString proceed = "Continue");
-bool recover(QWidget *, const QByteArray &);
+bool recover(QWidget *, const QByteArray &, QObject *);
 
 class StudioOptions final : public QObject {
     QPointer<QAction> mode;
@@ -14,7 +14,8 @@ class StudioOptions final : public QObject {
     bool eventFilter(QObject *, QEvent *) override;
 
   public:
-    bool apply(QAction *, QWidget *);
+    void watch(QAction *, QWidget *);
+    bool apply();
     void stop();
 };
 } // namespace plate

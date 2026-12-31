@@ -56,6 +56,8 @@ def write_profile(root, swap=False):
             "sources": [
                 {"id": "scene", "name": "Rehearsal", "settings": {"items": []}}
             ],
+            "transitions": [{"id": "swipe_transition", "name": "Swipe", "settings": {}}],
+            "current_transition": "Fade",
             "quick_transitions": [
                 {"name": "Cut", "duration": 300, "id": 1},
                 {"name": "Fade", "duration": 300, "id": 2},
@@ -169,6 +171,34 @@ def check(root, cmd, cwd, env, data):
         else:
             assert (ids, stack["presets"]) == original
 
+    # A future configuration can be declined or reset. An ordinary
+    # namesake with no matching private ownership marker must survive.
+    write_profile(root)
+    path = root / "basic/scenes/Rehearsal.json"
+    sample = json.loads(path.read_text())
+    ids = ["ed552e30-a896-40f4-ab76-16dcd985e87" + str(i) for i in range(2)]
+    for index, label in enumerate(("Ordinary", "[Plate] Scene A")):
+        sample["sources"].append(dict(sample["sources"][0], name=label, uuid=ids[index],
+                                      private_settings={"plate_bank": ids[index]} if index == 0 else {}))
+    payload = json.dumps(dict(version=999, sceneA=ids[0], sceneB=ids[1]))
+    sample["modules"] = {"plate": payload}
+    path.write_text(json.dumps(sample))
+    for action in ("cancel", "reset"):
+        run_obs(root, cmd, cwd, dict(env, PLATE_RECOVERY=action), data, action)
+        result = json.loads(path.read_text())
+        names = {s["name"] for s in result["sources"]}
+        assert "Rehearsal" in names and "[Plate] Scene A" in names
+        assert ("Ordinary" in names) == (action == "cancel")
+        assert result["modules"].get("plate", "") == (payload if action == "cancel" else "")
+
+    for mode in ("direct", "copy"):
+        os.environ["PLATE_SCENES"] = mode
+        write_profile(root)
+        run_obs(root, cmd, cwd, dict(env, PLATE_SCENES=mode), data, mode)
+        settings = (root / "user.ini").read_text() + (root / "global.ini").read_text()
+        assert "SceneDuplicationMode=true" in settings and "EditPropertiesMode=false" in settings
+    os.environ["PLATE_SCENES"] = "references"
+
     # Start outside Studio Mode in a clean collection.
     write_profile(root)
     env.pop("PLATE_RESTART")
@@ -251,9 +281,3 @@ if __name__ == "__main__":
         "-c", "copy", home / "Recording.mov",
     ], check=True)
     check(root, [obs], obs.parent.parent, env, home)
-    for mode in ("direct", "copy"):
-        os.environ["PLATE_SCENES"] = mode
-        target, isolated_env = isolated(home / mode)
-        isolated_env["PLATE_REHEARSAL"] = str(home)
-        run_obs(target, [obs], obs.parent.parent, isolated_env, home, mode)
-    os.environ["PLATE_SCENES"] = "references"

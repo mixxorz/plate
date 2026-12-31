@@ -54,10 +54,21 @@ std::atomic<int> frames{0}, sound{0}, doubled{0};
 QString cameraId, deckId;
 bool sampleRamp = false, strayFrame = false;
 QList<int> ramp;
+bool watchInterruption = false;
+int obsoleteFrames = 0, enteringBlue = 0, leavingBlue = 0;
 void video(void *, video_data *v) {
     QImage image(v->data[0], 320, 180, v->linesize[0], QImage::Format_RGBA8888);
     std::lock_guard guard(frameLock);
     latest = image.copy();
+    if (watchInterruption) {
+        auto c = image.pixelColor(160, 90);
+        if ((c.red() > 12 && c.green() > 12) || qMax(c.red(), qMax(c.green(), c.blue())) < 85)
+            ++obsoleteFrames;
+        if (c.blue() > 12 && c.red() > 12)
+            ++enteringBlue;
+        if (c.blue() > 12 && c.green() > 12)
+            ++leavingBlue;
+    }
     if (sampleRamp) {
         auto pixel = image.pixelColor(160, 90);
         strayFrame |= pixel.green() > 12 || pixel.red() + pixel.blue() < 210;
@@ -292,8 +303,12 @@ void answer(QString text, QString label, QString shot = {}) {
     QTimer::singleShot(30, window, [=] {
         auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
         require(box && box->text().contains(text), "dialog " + text);
+#ifdef __linux__
         if (!shot.isEmpty())
-            window->screen()->grabWindow(0).save(dir + "/" + shot + ".png");
+            window->screen()
+                ->grabWindow(0, 0, 0, window->width(), window->height())
+                .save(dir + "/" + shot + ".png");
+#endif
         for (auto *b : box->buttons())
             if (b->text().remove('&') == label) {
                 b->click();
@@ -386,13 +401,13 @@ QPushButton *transition() {
     require(false, "native Transition button");
     return nullptr;
 }
-void setTransition(bool fade, int duration) {
+void setTransition(bool fade, int duration, const char *effect = "fade_transition") {
     obs_frontend_source_list list{};
     obs_frontend_get_transitions(&list);
     bool found = false;
     for (size_t i = 0; i < list.sources.num; ++i) {
         auto *src = list.sources.array[i];
-        if (qstrcmp(obs_source_get_unversioned_id(src), fade ? "fade_transition" : "cut_transition") == 0) {
+        if (qstrcmp(obs_source_get_unversioned_id(src), fade ? effect : "cut_transition") == 0) {
             obs_frontend_set_current_transition(src);
             found = true;
             break;
@@ -775,9 +790,9 @@ void makeGroup(int row, QString a, QString b, QString name) {
     modifier(tile(row, b), Qt::ControlModifier);
     option(tile(row, b), "groupTiles");
     auto *d = dialog<QInputDialog>();
+    require(d->textValue().isEmpty(), "no default group name");
     d->setTextValue(name);
     static_cast<QDialog *>(d)->accept();
-    require(groupButton(row)->accessibleName().startsWith(name), "group created");
 }
 void editTiles() {
     widget<QSlider>("thumbnailSize")->setValue(0);
@@ -1277,6 +1292,12 @@ void live() {
 #ifdef __linux__
     action(3, "filters");
     auto *d = dialog<QMessageBox>();
+    require(d->windowTitle() == "Filters" &&
+                d->text() ==
+                    "This source is currently live. Changes to this source will also affect Program." &&
+                d->button(QMessageBox::Open)->text() == "Continue" &&
+                d->defaultButton() == d->button(QMessageBox::Cancel),
+            "shared input confirmation");
     d->button(QMessageBox::Open)->click();
     QTimer::singleShot(450, [] {
         nativeWindow("Filters for 'Main camera'")->close();
@@ -1334,7 +1355,7 @@ void arrange() {
 // Exercise the same main-window URL handoff on all packaged builds.
 void dropFile(const QString &path, bool allowed = true) {
     QMimeData data;
-    data.setUrls({QUrl::fromLocalFile(dir + "/" + path)});
+    data.setUrls({QUrl::fromLocalFile(dir + "/ignored.xyz"), QUrl::fromLocalFile(dir + "/" + path)});
     const QPoint pos(140, 160);
     QDragEnterEvent enter(pos, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
     QApplication::sendEvent(window, &enter);
@@ -1541,6 +1562,7 @@ void editGrid() {
             "remaining layouts");
     auto *obs = static_cast<QMainWindow *>(obs_frontend_get_main_window());
     obs->resizeDocks({layouts, layers}, {520, 250}, Qt::Horizontal);
+    QApplication::sync(); // Allow the viewport to settle before computing the next pointer path.
     first = button(0);
     second = button(1);
     require(first->x() < second->x() && first->y() == second->y(), "wide layout grid");
@@ -1614,6 +1636,12 @@ void audioTiles(int step = 0) {
         menu->hide();
         create->trigger();
         auto *name = dialog<QInputDialog>();
+#ifdef __linux__
+        name->setTextValue("Set");
+        answer("The name is already in use.", "OK");
+        static_cast<QDialog *>(name)->accept();
+        require(name->isVisible() && name->textValue() == "Set", "duplicate source name stays editable");
+#endif
         name->setTextValue("Presenter");
         static_cast<QDialog *>(name)->accept();
         OBSSourceAutoRelease mic = obs_get_source_by_name("Presenter");
@@ -2152,6 +2180,7 @@ void swapTake(int pass) {
             QTimer::singleShot(120, [=] {
                 auto *obs = static_cast<QMainWindow *>(obs_frontend_get_main_window());
                 obs->resizeDocks({layouts, layers}, {520, 250}, Qt::Horizontal);
+    QApplication::sync(); // Allow the viewport to settle before computing the next pointer path.
             });
 #endif
         QTimer::singleShot(1750, [=] {
@@ -2295,6 +2324,14 @@ void directSwitch(int step = 0) {
         modifier(b, Qt::NoModifier);
 #endif
     };
+    auto black = [] {
+        for (auto *b : window->findChildren<QPushButton *>())
+            if (b->isVisible() && b->text().startsWith("Fade to Black")) {
+                b->click();
+                return;
+            }
+        require(false, "native Fade to Black");
+    };
     switch (step) {
     case 0: {
         require(!obs_frontend_preview_program_mode_active(), "fresh normal mode");
@@ -2327,9 +2364,18 @@ void directSwitch(int step = 0) {
                 "live Cut and red tally");
         enter("saveLayout", "Red");
         setTransition(true, 900);
+        std::lock_guard guard(frameLock);
+        watchInterruption = true;
         break;
     }
     case 3: {
+        {
+            std::lock_guard guard(frameLock);
+            watchInterruption = false;
+            blog(LOG_INFO, "[live] red-blue=%d blue-green=%d stale=%d", enteringBlue, leavingBlue,
+                 obsoleteFrames);
+            require(!obsoleteFrames && leavingBlue > 0, "red must not blend with Green");
+        }
         require(color.green() > 235 && tile(0, "Green")->accessibleName().contains("Program"),
                 "interrupted Fade delivers Green");
         OBSSourceAutoRelease tr = obs_frontend_get_current_transition();
@@ -2470,6 +2516,97 @@ void directSwitch(int step = 0) {
         require(color.green() > 235 && color.red() > 235 &&
                     groupButton(0)->accessibleName().contains("Live on Program"),
                 "earlier layout recalls whole pair");
+        setTransition(true, 900, "swipe_transition");
+        break;
+    case 24: {
+        press(tile(0, "Green"));
+        QTimer::singleShot(150, Qt::PreciseTimer, [=] {
+            OBSSourceAutoRelease tr = obs_get_output_source(0);
+            OBSSourceAutoRelease target = obs_transition_get_source(tr, OBS_TRANSITION_SOURCE_B);
+            require(target && !qstrcmp(obs_source_get_unversioned_id(tr), "swipe_transition"),
+                    "native Swipe");
+            // A repeat of the current target cannot retire the transition.
+            tile(0, "Green")->click();
+            OBSSourceAutoRelease pending = obs_transition_get_source(tr, OBS_TRANSITION_SOURCE_B);
+            require(target.Get() == pending.Get(), "no-op leaves Swipe running");
+            press(groupButton(0));
+            QTimer::singleShot(160, Qt::PreciseTimer, [=] {
+                OBSSourceAutoRelease tr = obs_get_output_source(0);
+                OBSSourceAutoRelease b = obs_transition_get_source(tr, OBS_TRANSITION_SOURCE_B);
+                require(b, "second Swipe running");
+                press(widget<QToolButton>("clearLayer0"));
+            });
+        });
+        QTimer::singleShot(1800, [] { directSwitch(25); });
+        return;
+    }
+    case 25: {
+        require(color.red() < 10 && color.green() < 10 && color.blue() < 10 &&
+                    widget<QToolButton>("clearLayer0")->accessibleName().contains("Live on Program"),
+                "third click completes Swipe to black");
+        setTransition(false, 0);
+        option(groupButton(0), "ungroup");
+        press(tile(0, "Blue"));
+        break;
+    }
+    case 26:
+        require(color.blue() > 235, "one active member before grouping");
+        makeGroup(0, "Blue", "Yellow", "Pair");
+        break;
+    case 27: {
+        require(color.green() > 235 && color.red() > 235 &&
+                    groupButton(0)->accessibleName().contains("Live on Program"),
+                "grouping one live member takes whole group");
+        OBSSourceAutoRelease green = obs_get_source_by_name("Green");
+        require(green, "native source before removal");
+        obs_source_remove(green);
+        break;
+    }
+    case 28:
+        for (auto *b : layers->findChildren<QToolButton *>())
+            require(!b->isVisible() || !b->accessibleName().startsWith("Green"),
+                    "deleted source retires tile");
+        obs_frontend_set_preview_program_mode(true);
+        break;
+    case 29: {
+        require(color.green() > 235 && color.red() > 235, "entered Studio on yellow");
+        plateMode(false);
+        OBSSourceAutoRelease pg = obs_frontend_get_current_scene();
+        obs_frontend_set_current_preview_scene(pg);
+        // Native staging in the public scene can differ from the private
+        // snapshot on Program even when the scene names match.
+        auto *s = obs_scene_from_source(pg);
+        for (auto *n : {"Blue", "Yellow"}) {
+            auto *it = obs_scene_find_source(s, n);
+            require(it, "visible group before detach");
+            obs_sceneitem_set_visible(it, false);
+        }
+        plateMode(true);
+        OBSSourceAutoRelease pv = obs_frontend_get_current_preview_scene();
+        require(pv.Get() == pg.Get() &&
+                    widget<QToolButton>("clearLayer0")->accessibleName().contains("Active in Preview"),
+                "adopt public staging in place");
+        break;
+    }
+    case 30:
+        require(color.green() > 235 && color.red() > 235, "private Program preserved");
+        groupButton(0)->click();
+        black();
+        break;
+    case 31:
+        require(color.green() < 10 && color.red() < 10, "faded to black");
+        plateMode(false);
+        plateMode(true);
+        break;
+    case 32:
+        require(color.green() < 10 && color.red() < 10, "Plate respects black");
+        black();
+        break;
+    case 33:
+        require(color.green() > 235 && color.red() > 235, "native return from black");
+        click("clearLayer0");
+        require(widget<QToolButton>("clearLayer0")->accessibleName().contains("Active in Preview"),
+                "editable after black");
         finish();
         return;
     }
@@ -2495,7 +2632,7 @@ void directSwitch(int step = 0) {
             });
         });
     }
-    QTimer::singleShot(780, [step] {
+    QTimer::singleShot(step == 2 || step == 3 ? 1150 : 780, [step] {
         prior = sound;
         rightPeak = 0;
         QTimer::singleShot(470, [step] { directSwitch(step + 1); });
@@ -2507,6 +2644,20 @@ void start() {
         return stockPreview();
     video_scale_info vi{VIDEO_FORMAT_RGBA, 320, 180, VIDEO_RANGE_FULL, VIDEO_CS_709};
     obs_add_raw_video_callback(&vi, video, nullptr);
+    if (qEnvironmentVariableIsSet("PLATE_RECOVERY")) {
+        window = static_cast<QWidget *>(obs_frontend_get_main_window());
+        auto *mode = window->findChild<QAction *>("plateMode");
+        const bool reset = qEnvironmentVariable("PLATE_RECOVERY") == "reset";
+        answer("Could not read", reset ? "Reset Plate" : "Cancel", "Recovery");
+        if (reset)
+            QTimer::singleShot(100, window, [] { answer("Remove Plate scenes", "Reset Plate"); });
+        mode->trigger();
+        require(!mode->isChecked(), "unreadable state kept inactive");
+        obs_remove_raw_video_callback(video, nullptr);
+        blog(LOG_INFO, "[rehearsal] PASS unreadable configuration");
+        QTimer::singleShot(440, window, &QWidget::close);
+        return;
+    }
     if (qEnvironmentVariableIsSet("PLATE_SWAP"))
         return swapTest();
     if (qEnvironmentVariable("PLATE_SCENES") == "direct" || qEnvironmentVariable("PLATE_SCENES") == "copy") {

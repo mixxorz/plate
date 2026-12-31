@@ -12,6 +12,8 @@ void save(obs_data_t *data, bool saving, void *) {
         auto json = docks->save();
         if (!json.isEmpty())
             obs_data_set_string(data, "plate", json.constData());
+        else
+            obs_data_erase(data, "plate"); // OBS 33 retains module data between saves.
     } else
         docks->load(obs_data_get_string(data, "plate"));
 }
