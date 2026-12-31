@@ -158,8 +158,10 @@ static void checkUpdate(QWidget *parent, QObject *owner) {
                                       installer)
                     continue;
                 if (confirm(parent, title, "Plate " + tag + " is available.", "Download") &&
-                    !QDesktopServices::openUrl(url))
+                    !QDesktopServices::openUrl(url)) {
+                    blog(LOG_WARNING, "[Plate 12] Cannot open installer URL for %s", qPrintable(tag));
                     QMessageBox::warning(parent, title, "Could not open the download. Error code: 12.");
+                }
                 return;
             }
         }

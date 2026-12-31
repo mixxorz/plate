@@ -181,12 +181,14 @@ def check(root, cmd, cwd, env, data):
     path = root / "basic/scenes/Rehearsal.json"
     clean = path.read_text()
     ids = ["ed552e30-a896-40f4-ab76-16dcd985e87" + str(i) for i in range(3)]
-    for action in ("cancel", "conflict", "unmarked", "reset"):
+    for action in ("cancel", "conflict", "active", "unmarked", "reset"):
         sample = json.loads(clean)
         for i, name in enumerate(("First", "Second", "[Plate] Scene A")):
             marker = {"plate_bank": ids[i]} if i < 2 else {}
             sample["sources"].append(dict(sample["sources"][0], name=name, uuid=ids[i],
                                           private_settings=marker))
+        if action == "active":
+            sample["current_scene"] = sample["current_program_scene"] = "Second"
         if action == "conflict":
             item = dict(name="Second", source_uuid=ids[1], visible=False)
             sample["sources"].append(dict(id="scene", name="Archive", settings={"items": [item]}))
@@ -201,6 +203,8 @@ def check(root, cmd, cwd, env, data):
         assert ("First" in scenes) == (not reset)
         assert ("Second" in scenes) == (action != "reset")
         assert result["modules"].get("plate", "") == ("" if reset else payload)
+        if action == "active":
+            assert result["current_scene"] == "Second"
         if action == "conflict":
             item, = scenes["Archive"]["settings"]["items"]
             assert item["source_uuid"] == ids[1] and not item["visible"]

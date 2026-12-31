@@ -299,22 +299,25 @@ void setup() {
     require(audio, "independent audio");
     obs_set_output_source(1, audio);
 }
+void respond(QMessageBox *box, QString label, QString shot = {}) {
+#ifdef __linux__
+    if (!shot.isEmpty())
+        window->screen()
+            ->grabWindow(0, 0, 0, window->width(), window->height())
+            .save(dir + "/" + shot + ".png");
+#endif
+    for (auto *b : box->buttons())
+        if (b->text().remove('&') == label) {
+            b->click();
+            return;
+        }
+    require(false, "button " + label);
+}
 void answer(QString text, QString label, QString shot = {}) {
     QTimer::singleShot(30, window, [=] {
         auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
         require(box && box->text().contains(text), "dialog " + text);
-#ifdef __linux__
-        if (!shot.isEmpty())
-            window->screen()
-                ->grabWindow(0, 0, 0, window->width(), window->height())
-                .save(dir + "/" + shot + ".png");
-#endif
-        for (auto *b : box->buttons())
-            if (b->text().remove('&') == label) {
-                b->click();
-                return;
-            }
-        require(false, "button " + label);
+        respond(box, label, shot);
     });
 }
 void plateMode(bool on) {
@@ -2673,14 +2676,33 @@ void start() {
     if (qEnvironmentVariableIsSet("PLATE_RECOVERY")) {
         window = static_cast<QWidget *>(obs_frontend_get_main_window());
         auto *mode = window->findChild<QAction *>("plateMode");
-        const bool conflict = qEnvironmentVariable("PLATE_RECOVERY") == "conflict";
-        const bool reset = qEnvironmentVariable("PLATE_RECOVERY") != "cancel";
-        answer("Could not read", reset ? "Reset Plate" : "Cancel", "Recovery");
+        const QString action = qEnvironmentVariable("PLATE_RECOVERY");
+        const bool reset = action != "cancel";
+        QList<QPair<QString, QString>> steps{{"Could not read", reset ? "Reset Plate" : "Cancel"}};
         if (reset)
-            QTimer::singleShot(100, window, [] { answer("Remove Plate scenes", "Reset Plate"); });
-        if (conflict)
-            QTimer::singleShot(200, window, [] { answer("Error code: 14.", "OK"); });
+            steps.emplaceBack("Remove Plate scenes", "Reset Plate");
+        if (action == "conflict" || action == "active")
+            steps.emplaceBack(action == "conflict" ? "Error code: 14." : "Error code: 10.", "OK");
+        // Each exec() runs its own event loop. Wait for the next visible
+        // dialog rather than guessing when the previous one will close.
+        QTimer responder;
+        int polls = 0;
+        QObject::connect(&responder, &QTimer::timeout, &responder, [&] {
+            auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            require(!steps.isEmpty(), "unexpected recovery prompt");
+            if (!box || !box->isVisible() || !box->text().contains(steps.first().first)) {
+                require(++polls < 200, "waiting for " + steps.first().first + ", saw " +
+                                           (box ? box->text() : QString("no dialog")));
+                return;
+            }
+            auto next = steps.takeFirst();
+            if (steps.isEmpty())
+                responder.stop();
+            respond(box, next.second, next.first == "Could not read" ? "Recovery" : "");
+        });
+        responder.start(40);
         mode->trigger();
+        require(steps.isEmpty(), "missing recovery prompt");
         require(!mode->isChecked(), "unreadable state kept inactive");
         obs_remove_raw_video_callback(video, nullptr);
         blog(LOG_INFO, "[rehearsal] PASS unreadable configuration");
