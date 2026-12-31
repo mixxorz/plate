@@ -150,8 +150,9 @@ class Disclosure final : public QToolButton {
 };
 // Every expanded lane reserves the same space for a group border.
 constexpr int lanePadding = 6;
+constexpr int tileGap = 10;
+constexpr int groupInset = 4;
 class GroupStrip final : public QWidget {
-    static constexpr int side = 4, padding = 7, gap = 6;
     QVariantAnimation motion;
     QList<QWidget *> children;
     int closed, open;
@@ -165,7 +166,7 @@ class GroupStrip final : public QWidget {
         const bool dark = palette().color(QPalette::Window).lightness() < 128;
         p.setPen(dark ? QColor(153, 158, 169) : QColor(111, 117, 129));
         p.setBrush(dark ? QColor(85, 90, 102) : QColor(194, 199, 209));
-        auto frame = QRectF(rect()).adjusted(side + .5, .5, -side - .5, -.5);
+        auto frame = QRectF(rect()).adjusted(.5, .5, -.5, -.5);
         p.drawRoundedRect(frame, 8, 8);
     }
     void showMembers(bool on) {
@@ -178,7 +179,7 @@ class GroupStrip final : public QWidget {
     GroupStrip(QToolButton *head, const QList<QWidget *> &members, bool expanded, QScrollArea *area)
         : children(members) {
         head->setParent(this);
-        head->move(side + padding, lanePadding);
+        head->move(groupInset, lanePadding);
         // One native button owns the full card, including the tally. Reserve
         // space for the disclosure without resizing the canvas or its label.
         constexpr int gutter = 20;
@@ -189,12 +190,12 @@ class GroupStrip final : public QWidget {
         arrow = new Disclosure(head);
         arrow->setGeometry(head->width() - gutter - 3, 3, gutter, head->height() - 6);
         setFixedHeight(head->height() + 2 * lanePadding);
-        closed = head->width() + 2 * (side + padding);
+        closed = head->width() + 2 * groupInset;
         open = closed;
         for (auto *child : members) {
             child->setParent(this);
-            child->move(open - side - padding + gap, lanePadding);
-            open += child->width() + gap;
+            child->move(open - groupInset + tileGap, lanePadding);
+            open += child->width() + tileGap;
         }
         motion.setDuration(155);
         motion.setEasingCurve(QEasingCurve::OutCubic);
@@ -1035,6 +1036,16 @@ void Surface::draw() {
         auto *icon = tileFace(clear, "Clear", s.thumbnailScale);
         icon->setPixmap(clearIcon(icon->size()));
         line->addStrut(clear->height() + 2 * lanePadding);
+        // Count the enclosure inside the gap between visible card edges.
+        const int controlGap = line->spacing();
+        line->setSpacing(0);
+        int previousInset = 0;
+        auto addCard = [&](QWidget *card, int inset = 0) {
+            line->addSpacing(tileGap - previousInset - inset);
+            line->addWidget(card);
+            previousInset = inset;
+        };
+        line->addSpacing(controlGap);
         line->addWidget(clear);
         connect(clear, &QToolButton::clicked, this, [this, id] {
             selection.clear();
@@ -1069,7 +1080,7 @@ void Surface::draw() {
             }
             ghost->setFocusPolicy(Qt::NoFocus);
             ghost->setAttribute(Qt::WA_TransparentForMouseEvents);
-            line->addWidget(ghost);
+            addCard(ghost);
         }
         auto shot = [&](QString key, QString name, QStringList ids, int first, int after,
                         QString parent = {}) {
@@ -1122,7 +1133,7 @@ void Surface::draw() {
             const auto &c = l.choices.at(i);
             const auto *g = l.group(c.id);
             if (!g) {
-                line->addWidget(shot(c.id, c.name, {c.id}, i, i + 1));
+                addCard(shot(c.id, c.name, {c.id}, i, i + 1));
                 continue;
             }
             if (g->members.first() != c.id)
@@ -1138,7 +1149,7 @@ void Surface::draw() {
                     members << shot(member.id, member.name, {member.id}, j, j + 1, g->id);
             }
             auto *strip = new GroupStrip(head, members, g->expanded, layers.scroll);
-            line->addWidget(strip);
+            addCard(strip, groupInset);
             connect(strip->arrow, &QToolButton::toggled, this, [this, groupId = g->id, strip](bool on) {
                 if (!mix)
                     return;
@@ -1174,6 +1185,7 @@ void Surface::draw() {
                 [=] { sourceMenu(id, add->mapToGlobal(add->rect().bottomLeft())); });
         if (gestures)
             gestures->tail(tail, add);
+        line->addSpacing(controlGap - previousInset);
         line->addWidget(tail, 1);
     }
     meters.end();

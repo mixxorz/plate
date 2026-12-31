@@ -837,6 +837,13 @@ void editTiles() {
                 head->mapToGlobal(QPoint()).y() ==
                     widget<QToolButton>("clearLayer1")->mapToGlobal(QPoint()).y(),
             "grouped and plain lanes align");
+    auto gap = [](QWidget *left, QWidget *right) {
+        return right->mapToGlobal(QPoint()).x() - left->mapToGlobal(QPoint()).x() - left->width();
+    };
+    const int spacing = gap(first, last);
+    require(spacing > 0 && gap(widget<QToolButton>("clearLayer1"), head) == spacing &&
+                gap(head, tile(1, "Ari Vega")) == spacing,
+            "collapsed group uses the ordinary card gap on both sides");
     const auto before = head->geometry();
     screenshot("Plate-Before");
     beginDrag(first, head, {-head->width() / 2 + 5, 0});
@@ -880,11 +887,12 @@ void editTiles() {
     auto *arrow = head->findChild<QToolButton *>("expandGroup");
     require(!arrow->isChecked(), "same-layer append stays closed");
     arrow->click();
-    int x = head->x();
+    auto *previous = head;
     for (auto name : {"Copy one", "Copy two", "Maya Chen", "Jonas Ellis"}) {
         auto *member = tile(1, name);
-        require(member->parentWidget() == head->parentWidget() && member->x() > x, "expanded member order");
-        x = member->x();
+        require(member->parentWidget() == head->parentWidget() && gap(previous, member) == spacing,
+                "expanded member order and spacing");
+        previous = member;
     }
     require(tile(1, "Ari Vega")->parentWidget() != head->parentWidget() &&
                 tile(1, "Ari Vega")->x() > head->parentWidget()->x(),
