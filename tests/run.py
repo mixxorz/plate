@@ -179,21 +179,31 @@ def check(root, cmd, cwd, env, data):
     # namesake with no matching private ownership marker must survive.
     write_profile(root)
     path = root / "basic/scenes/Rehearsal.json"
-    sample = json.loads(path.read_text())
-    ids = ["ed552e30-a896-40f4-ab76-16dcd985e87" + str(i) for i in range(2)]
-    for index, label in enumerate(("Ordinary", "[Plate] Scene A")):
-        sample["sources"].append(dict(sample["sources"][0], name=label, uuid=ids[index],
-                                      private_settings={"plate_bank": ids[index]} if index == 0 else {}))
-    payload = json.dumps(dict(version=999, sceneA=ids[0], sceneB=ids[1]))
-    sample["modules"] = {"plate": payload}
-    path.write_text(json.dumps(sample))
-    for action in ("cancel", "reset"):
+    clean = path.read_text()
+    ids = ["ed552e30-a896-40f4-ab76-16dcd985e87" + str(i) for i in range(3)]
+    for action in ("cancel", "conflict", "unmarked", "reset"):
+        sample = json.loads(clean)
+        for i, name in enumerate(("First", "Second", "[Plate] Scene A")):
+            marker = {"plate_bank": ids[i]} if i < 2 else {}
+            sample["sources"].append(dict(sample["sources"][0], name=name, uuid=ids[i],
+                                          private_settings=marker))
+        if action == "conflict":
+            item = dict(name="Second", source_uuid=ids[1], visible=False)
+            sample["sources"].append(dict(id="scene", name="Archive", settings={"items": [item]}))
+        payload = json.dumps(dict(version=999, sceneA=ids[0], sceneB=ids[2] if action == "unmarked" else ids[1]))
+        sample["modules"] = {"plate": payload}
+        path.write_text(json.dumps(sample))
         run_obs(root, cmd, cwd, dict(env, PLATE_RECOVERY=action), data, action)
         result = json.loads(path.read_text())
-        names = {s["name"] for s in result["sources"]}
-        assert "Rehearsal" in names and "[Plate] Scene A" in names
-        assert ("Ordinary" in names) == (action == "cancel")
-        assert result["modules"].get("plate", "") == (payload if action == "cancel" else "")
+        scenes = {s["name"]: s for s in result["sources"]}
+        assert "Rehearsal" in scenes and scenes["[Plate] Scene A"]["uuid"] == ids[2]
+        reset = action in ("reset", "unmarked")
+        assert ("First" in scenes) == (not reset)
+        assert ("Second" in scenes) == (action != "reset")
+        assert result["modules"].get("plate", "") == ("" if reset else payload)
+        if action == "conflict":
+            item, = scenes["Archive"]["settings"]["items"]
+            assert item["source_uuid"] == ids[1] and not item["visible"]
 
     for mode in ("direct", "copy"):
         os.environ["PLATE_SCENES"] = mode
@@ -202,6 +212,30 @@ def check(root, cmd, cwd, env, data):
         settings = (root / "user.ini").read_text() + (root / "global.ini").read_text()
         assert "SceneDuplicationMode=true" in settings and "EditPropertiesMode=false" in settings
     os.environ["PLATE_SCENES"] = "references"
+
+    # OBS loads absent plugin types as native placeholders. The input,
+    # original settings and reference must survive another save and reload.
+    sample = json.loads(path.read_text())
+    stack = json.loads(sample["modules"]["plate"])
+    source_id = "c155b0ef-5728-48db-9986-83f025fc138c"
+    sample["sources"].append(dict(id="plate_absent_plugin", name="Offline input", uuid=source_id,
+                                  settings={"keep": "unchanged"}))
+    tile_id = "45bad8a6-9e18-4684-bd14-b3deb39721d4"
+    bank = next(s for s in sample["sources"] if s["uuid"] == stack["sceneA"])
+    bank["settings"]["items"] = [dict(name="Offline input", source_uuid=source_id, visible=False,
+                                      private_settings={"plate_choice": tile_id})]
+    tile = dict(name="Offline input", source=source_id, id=tile_id,
+                frame=[0, 0, 1, 1, 0, 5, 0, 0, 0, 0, False, 0, 0, 0, 0, 0, 0, 0])
+    stack["layers"] = [dict(id=ids[0], choices=[tile])]
+    sample["modules"]["plate"] = json.dumps(stack)
+    path.write_text(json.dumps(sample))
+    for n in range(2):
+        run_obs(root, cmd, cwd, dict(env, PLATE_PLACEHOLDER="1"), data, f"placeholder-{n}")
+        result = json.loads(path.read_text())
+        source, = [s for s in result["sources"] if s["uuid"] == source_id]
+        assert source["settings"]["keep"] == "unchanged"
+        restored = json.loads(result["modules"]["plate"])
+        assert restored["layers"][0]["choices"][0]["id"] == tile_id
 
     # Start outside Studio Mode in a clean collection.
     write_profile(root)

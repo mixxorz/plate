@@ -1738,14 +1738,35 @@ void audioTiles(int step = 0) {
     case 9: {
         checkMeter(0, "Second reference");
         checkMeter(0, "Presenter");
+        click("layout2");
+        take();
+        break;
+    }
+    case 10: {
+        click("layout2");
         makeGroup(0, "Presenter", "Second reference", "Host");
         auto *group = groupButton(0);
         require(group->findChildren<QWidget *>("audioMeter").size() == 1 &&
-                    group->accessibleName().contains("Program"),
-                "one input meter in group");
+                    group->accessibleName().contains("Active in Preview") &&
+                    !group->accessibleName().contains("Program"),
+                "partial Program has no full-group tally");
+        click("expandGroup");
+        click("layout0");
         click("layout2");
-        require(groupButton(0)->accessibleName().contains("Active in Preview"),
-                "older recall includes entire group");
+        require(tile(0, "Presenter")->accessibleName().contains("Live on Program") &&
+                    !tile(0, "Second reference")->accessibleName().contains("Program") &&
+                    groupButton(0)->accessibleName().contains("Active in Preview"),
+                "individual Program tallies and full Preview");
+        QTimer::singleShot(400, window, [] {
+            screenshot("Plate-Group");
+            take(true, 250);
+        });
+        break;
+    }
+    case 11: {
+        require(groupButton(0)->accessibleName().contains("Live on Program") &&
+                    groupButton(0)->accessibleName().contains("Active in Preview"),
+                "normalize partial swap only in Preview");
         {
             std::lock_guard guard(frameLock);
             require(!mismatch, "audio and layout edits leave video unchanged");
@@ -2652,15 +2673,28 @@ void start() {
     if (qEnvironmentVariableIsSet("PLATE_RECOVERY")) {
         window = static_cast<QWidget *>(obs_frontend_get_main_window());
         auto *mode = window->findChild<QAction *>("plateMode");
-        const bool reset = qEnvironmentVariable("PLATE_RECOVERY") == "reset";
+        const bool conflict = qEnvironmentVariable("PLATE_RECOVERY") == "conflict";
+        const bool reset = qEnvironmentVariable("PLATE_RECOVERY") != "cancel";
         answer("Could not read", reset ? "Reset Plate" : "Cancel", "Recovery");
         if (reset)
             QTimer::singleShot(100, window, [] { answer("Remove Plate scenes", "Reset Plate"); });
+        if (conflict)
+            QTimer::singleShot(200, window, [] { answer("Error code: 14.", "OK"); });
         mode->trigger();
         require(!mode->isChecked(), "unreadable state kept inactive");
         obs_remove_raw_video_callback(video, nullptr);
         blog(LOG_INFO, "[rehearsal] PASS unreadable configuration");
         QTimer::singleShot(440, window, &QWidget::close);
+        return;
+    }
+    if (qEnvironmentVariableIsSet("PLATE_PLACEHOLDER")) {
+        showDocks();
+        require(tile(0, "Offline input"), "placeholder kept in Layers");
+        OBSSourceAutoRelease src = obs_get_source_by_name("Offline input");
+        require(src && obs_obj_invalid(src), "real OBS input placeholder");
+        obs_remove_raw_video_callback(video, nullptr);
+        blog(LOG_INFO, "[rehearsal] PASS unavailable plugin retained");
+        QTimer::singleShot(420, window, &QWidget::close);
         return;
     }
     if (qEnvironmentVariableIsSet("PLATE_SWAP"))

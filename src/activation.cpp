@@ -142,7 +142,7 @@ static void checkUpdate(QWidget *parent, QObject *owner) {
 #ifdef Q_OS_MACOS
         const QString installer = "plate-macos.pkg";
 #elif defined(Q_OS_WIN)
-        const QString installer="plate-windows-x64-setup.exe";
+        const QString installer = "plate-windows-x64-setup.exe";
 #else
         const QString installer;
 #endif
@@ -200,6 +200,37 @@ bool recover(QWidget *main, const QByteArray &data, QObject *owner) {
             return false;
         }
         owned.append(OBSSource(src.Get()));
+    }
+    // Removing a scene also prunes every item that references it. Check
+    // the entire set before deleting either scene, including hidden groups.
+    QList<OBSSource> scenes;
+    obs_enum_scenes(
+        [](void *data, obs_source_t *s) {
+            static_cast<QList<OBSSource> *>(data)->append(OBSSource(s));
+            return true;
+        },
+        &scenes);
+    for (const auto &scene : scenes) {
+        if (owned.contains(scene))
+            continue;
+        struct Check {
+            const QList<OBSSource> &banks;
+            bool used;
+        } check{owned, false};
+        obs_source_enum_full_tree(
+            scene,
+            [](obs_source_t *, obs_source_t *child, void *data) {
+                auto &test = *static_cast<Check *>(data);
+                for (const auto &bank : test.banks)
+                    if (child == bank.Get())
+                        test.used = true;
+            },
+            &check);
+        if (check.used) {
+            blog(LOG_WARNING, "[Plate 14] Scene %s references a managed scene", obs_source_get_uuid(scene));
+            QMessageBox::warning(main, "Reset Plate", "Another scene uses a Plate scene. Error code: 14.");
+            return false;
+        }
     }
     for (auto &scene : owned)
         obs_source_remove(scene);
