@@ -2310,6 +2310,9 @@ void cancelTbar() {
     if (qEnvironmentVariable("PLATE_SWAP") == "on") {
         OBSSourceAutoRelease scene = obs_frontend_get_current_preview_scene();
         require(scene && !qstrcmp(obs_source_get_name(scene), "Rehearsal"), "ordinary Preview after swap");
+        require(canvasTile(0, "Red").pixelColor(160, 90).red() > 235 &&
+                    canvasTile(0, "Blue").pixelColor(160, 90).blue() > 235,
+                "live and inactive tiles keep their thumbnails over an ordinary Preview");
     }
     click("layout1");
     QSlider *bar = nullptr;

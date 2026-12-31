@@ -387,6 +387,12 @@ OBSSceneItem Mixer::item(const QString &id) const {
                 return i;
         return {};
     };
+    // Native Swap can put an ordinary scene in Preview. The bank just
+    // taken still holds the tile transforms, even for its hidden items.
+    if (route.studio && route.preview < 0 && route.program >= 0) {
+        if (auto current = find(route.program))
+            return current;
+    }
     if ((!route.studio || !inputs.contains(id)) && route.program >= 0 && findCue(state.program, id))
         return find(route.program);
     if (route.studio && route.preview >= 0 && inputs.contains(id)) {
