@@ -42,7 +42,7 @@ Reorder::Reorder(Surface &owner, QWidget *container, QWidget *layoutGrid)
       scroll(layoutGrid ? owner.layouts.scroll : owner.layers.scroll), grid(layoutGrid),
       selection(grid ? owner.layoutSelection : owner.selection),
       anchor(grid ? owner.layoutAnchor : owner.anchor), marker(new DropMarker(container)),
-      rubber(new QRubberBand(QRubberBand::Rectangle, container)), bank(owner.mix->route.preview) {
+      rubber(new QRubberBand(QRubberBand::Rectangle, container)) {
     if (layoutGrid) {
         layoutGrid->installEventFilter(this);
         rows.append(Row{nullptr, nullptr, {}});
@@ -301,6 +301,7 @@ bool Reorder::eventFilter(QObject *object, QEvent *event) {
             return false;
         if (pressed)
             return false;
+        bank = surface.mix->route.preview;
         pressed = w;
         start = body->mapFromGlobal(mouse->globalPosition().toPoint());
         original = selection;

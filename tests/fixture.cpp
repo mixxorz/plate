@@ -2260,7 +2260,7 @@ void swapTake(int pass) {
         timer->setTimerType(Qt::PreciseTimer);
         QPointer<QPushButton> save = widget<QPushButton>("saveLayout");
         const auto rect = save->geometry();
-        auto *button = widget<QPushButton>(blue ? "layout1" : "layout0");
+        QPointer<QPushButton> button = widget<QPushButton>(blue ? "layout1" : "layout0");
         const auto initial = button->accessibleName();
         require(initial.contains("Active in Preview") && !initial.contains("Live on Program"),
                 "staged tally");
@@ -2279,7 +2279,7 @@ void swapTake(int pass) {
             if (!transition()->isEnabled()) {
                 require(save && save->isVisible() && (pass == 2 || save->geometry() == rect),
                         "controls stay put during Take");
-                require(button->accessibleName() == initial, "tally held during Take");
+                require(button && button->accessibleName() == initial, "tally held during Take");
             }
         });
         timer->start(16);
@@ -2301,6 +2301,7 @@ void swapTake(int pass) {
                         "relayout across a Fade");
 #endif
             auto *b = widget<QPushButton>(blue ? "layout1" : "layout0");
+            require(button == b, "layout control remains in place after a Take");
             require(b->accessibleName().contains("Live on Program") &&
                         b->accessibleName().contains("Active in Preview") != swap,
                     "tally follows OBS swap setting");

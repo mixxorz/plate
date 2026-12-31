@@ -29,7 +29,8 @@ namespace plate {
 namespace {
 // Paint over the native button so the host keeps its hover, focus and pressed states.
 template <class Base> class Tally final : public Base {
-    const bool preview, program;
+    QString name;
+    bool preview = false, program = false;
     void paintEvent(QPaintEvent *event) override {
         Base::paintEvent(event);
         QPainter p(this);
@@ -46,7 +47,13 @@ template <class Base> class Tally final : public Base {
     }
 
   public:
-    Tally(const QString &name, bool pvw, bool pgm) : preview(pvw), program(pgm) {
+    explicit Tally(const QString &name) : name(name) {}
+    void setTally(bool pvw, bool pgm) {
+        if (preview == pvw && program == pgm && !this->accessibleName().isEmpty())
+            return;
+        preview = pvw;
+        program = pgm;
+        this->update();
         constexpr bool shot = !std::is_same_v<Base, QPushButton>;
         QStringList labels{name};
         if (preview)
@@ -698,6 +705,10 @@ void Surface::detach() {
 
     cache.clear();
     thumbnails.clear();
+    drawnLayers.clear();
+    drawnPresets.clear();
+    drawnSummaries.clear();
+    tallies.clear();
 
     configured = false;
 }
@@ -772,16 +783,21 @@ void Surface::poll() {
             monitor = std::make_unique<Monitor>();
             monitor->update(*mix);
         }
-        auto frames = monitor->poll();
+        const auto frames = monitor->poll();
+        QSet<QString> updated;
         for (auto it = frames.cbegin(); it != frames.cend(); ++it) {
             auto &old = cache[it.key()];
-            if (old.sourceSize == it->sourceSize && old.pixels == it->pixels)
-                continue;
-            old = it.value();
-            for (auto &tile : thumbnails)
-                if (tile.keys.contains(it.key()) && tile.picture->isVisibleTo(layers.root))
-                    updatePicture(tile);
+            if (old.sourceSize != it->sourceSize || old.pixels != it->pixels) {
+                old = it.value();
+                updated.insert(it.key());
+            }
         }
+        if (!updated.isEmpty())
+            for (const auto &tile : thumbnails)
+                if (tile.picture->isVisibleTo(layers.root) &&
+                    std::any_of(tile.keys.begin(), tile.keys.end(),
+                                [&](const auto &key) { return updated.contains(key); }))
+                    updatePicture(tile);
     } else
         monitor.reset();
 }
@@ -921,6 +937,54 @@ void Surface::removeTiles(QSet<QString> ids) {
 void Surface::draw() {
     if (!layers.root || !layouts.root || !mix || (configured && mix->route.busy))
         return;
+    const auto &s = mix->state;
+    const auto &r = mix->route;
+    const bool enabled = mix->editable();
+    auto *preview = r.studio && r.preview >= 0 && r.duplicate ? &s.preview : nullptr;
+    auto *program = r.program >= 0 ? &s.program : nullptr;
+    layouts.add->setEnabled(enabled && !s.layers.isEmpty() && (r.studio || r.program >= 0));
+    // Compact lanes show only the current selections, including Clear.
+    QMap<int, QStringList> summaries;
+    for (int row = 0; row < s.layers.size(); ++row) {
+        const auto &layer = s.layers.at(row);
+        if (!layer.collapsed)
+            continue;
+        auto &keys = summaries[row];
+        auto append = [&](const Bus *bus) {
+            auto ids = bus ? visible(layer, *bus) : QStringList{};
+            keys << (ids.isEmpty() ? QStringList{QString{}} : ids);
+        };
+        append(r.studio ? preview : program);
+        if (r.studio && program)
+            append(program);
+        keys.removeDuplicates();
+    }
+    // A cue or Take usually changes only tallies and framing. Keep the
+    // actual controls, focus, meters and scroll positions in that case.
+    if (configured && enabled && gestures && videoSize == canvas() && drawnScale == s.thumbnailScale &&
+        drawnLayers == s.layers && drawnPresets == s.presets && drawnSummaries == summaries) {
+        for (const auto &set : tallies)
+            set(preview, program);
+        for (const auto &tile : thumbnails)
+            if (tile.picture->isVisibleTo(layers.root))
+                updatePicture(tile);
+        gestures->restore();
+        if (gridGestures)
+            gridGestures->restore();
+        return;
+    }
+    drawnScale = s.thumbnailScale;
+    drawnLayers = s.layers;
+    drawnPresets = s.presets;
+    drawnSummaries = summaries;
+    tallies.clear();
+    auto bind = [&](auto *button, auto matches) {
+        auto set = [button, matches](const Bus *pv, const Bus *pg) {
+            button->setTally(pv && matches(*pv), pg && matches(*pg));
+        };
+        set(preview, program);
+        tallies.append(set);
+    };
     configured = mix->ready();
     videoSize = canvas();
     thumbnails.clear();
@@ -931,9 +995,6 @@ void Surface::draw() {
     gridGestures = nullptr;
     auto *lanes = new Lanes;
     auto *rows = content(layers.scroll, lanes), *list = content(layouts.scroll);
-    const auto &s = mix->state;
-    auto r = mix->route;
-    bool enabled = mix->editable();
     layers.add->setVisible(configured);
     layouts.add->setVisible(configured);
     layers.add->setEnabled(enabled);
@@ -946,14 +1007,9 @@ void Surface::draw() {
     }
     thumbnailSize->setVisible(!s.layers.isEmpty());
     thumbnailLabel->setVisible(!s.layers.isEmpty());
-    layouts.add->setEnabled(enabled && !s.layers.isEmpty() && (r.studio || r.program >= 0));
     layers.status->setText("Drop an image or video, or add a new layer.");
     layers.status->setVisible(s.layers.isEmpty());
     layouts.status->hide();
-    auto *preview = r.studio && r.preview >= 0 && r.duplicate ? &s.preview : nullptr;
-    auto *program = r.program >= 0 ? &s.program : nullptr;
-    const Bus empty;
-    const auto &draft = r.studio ? empty : s.program;
     auto *body = rows->parentWidget();
     meters.begin();
     if (enabled)
@@ -998,40 +1054,33 @@ void Surface::draw() {
             gestures->lane(grip);
         grip->installEventFilter(this);
         line->addWidget(grip);
-        const auto staged = visible(l, preview ? *preview : draft);
-        const auto onAir = program ? visible(l, *program) : QStringList{};
-        auto summary = [&](const QString &key) {
-            auto *choice = l.find(key);
-            const auto name = choice ? choice->name : key.isEmpty() ? QString("Clear") : l.removed.value(key);
-            auto *label =
-                new Tally<QLabel>(name, preview && (key.isEmpty() ? staged.isEmpty() : staged.contains(key)),
-                                  program && (key.isEmpty() ? onAir.isEmpty() : onAir.contains(key)));
-            label->setObjectName("summary" + QString::number(row));
-            tileCaption(label, label, name, 104);
-            label->setMinimumHeight(label->fontMetrics().height() + 8);
-            label->setFixedWidth(label->fontMetrics().horizontalAdvance(label->text()) + 20);
-            if (l.removed.contains(key)) {
-                auto *opacity = new QGraphicsOpacityEffect(label);
-                opacity->setOpacity(0.55);
-                label->setGraphicsEffect(opacity);
-            }
-            line->addWidget(label, 0, Qt::AlignVCenter);
-        };
+        auto cleared = [this, row](const Bus &bus) { return visible(drawnLayers.at(row), bus).isEmpty(); };
         if (l.collapsed) {
-            auto keys = staged;
-            if (keys.isEmpty())
-                keys << QString{};
-            if (program) {
-                keys << (onAir.isEmpty() ? QStringList{QString{}} : onAir);
-                keys.removeDuplicates();
+            for (const auto &key : summaries.value(row)) {
+                auto *choice = l.find(key);
+                const auto name = choice          ? choice->name
+                                  : key.isEmpty() ? QString("Clear")
+                                                  : l.removed.value(key);
+                auto *label = new Tally<QLabel>(name);
+                bind(label, [key, cleared](const Bus &bus) {
+                    return key.isEmpty() ? cleared(bus) : findCue(bus, key) != nullptr;
+                });
+                label->setObjectName("summary" + QString::number(row));
+                tileCaption(label, label, name, 104);
+                label->setMinimumHeight(label->fontMetrics().height() + 8);
+                label->setFixedWidth(label->fontMetrics().horizontalAdvance(label->text()) + 20);
+                if (l.removed.contains(key)) {
+                    auto *opacity = new QGraphicsOpacityEffect(label);
+                    opacity->setOpacity(0.55);
+                    label->setGraphicsEffect(opacity);
+                }
+                line->addWidget(label, 0, Qt::AlignVCenter);
             }
-            for (const auto &key : keys)
-                summary(key);
             line->addStretch();
             continue;
         }
-        auto *clear = new Tally<QToolButton>(QString("Clear layer %1").arg(row + 1),
-                                             preview && staged.isEmpty(), program && onAir.isEmpty());
+        auto *clear = new Tally<QToolButton>(QString("Clear layer %1").arg(row + 1));
+        bind(clear, cleared);
         clear->setObjectName("clearLayer" + QString::number(row));
         auto *icon = tileFace(clear, "Clear", s.thumbnailScale);
         icon->setPixmap(clearIcon(icon->size()));
@@ -1059,9 +1108,10 @@ void Surface::draw() {
                 true);
         });
         for (const auto &key : l.removed.keys()) {
-            if (!onAir.contains(key))
+            if (!program || !findCue(*program, key))
                 continue;
-            auto *ghost = new Tally<QToolButton>(l.removed.value(key), false, true);
+            auto *ghost = new Tally<QToolButton>(l.removed.value(key));
+            ghost->setTally(false, true);
             ghost->setObjectName("removed" + QString::number(row));
             auto *pic = tileFace(ghost, l.removed.value(key), s.thumbnailScale);
             auto item = mix->item(key);
@@ -1085,12 +1135,10 @@ void Surface::draw() {
         auto shot = [&](QString key, QString name, QStringList ids, int first, int after,
                         QString parent = {}) {
             bool header = ids.size() > 1;
-            auto count = [&](const QStringList &bus) {
-                return std::count_if(ids.cbegin(), ids.cend(),
-                                     [&](const QString &k) { return bus.contains(k); });
-            };
-            const int pv = preview ? count(staged) : 0, pg = program ? count(onAir) : 0;
-            auto *btn = new Tally<QToolButton>(name, pv == ids.size(), pg == ids.size());
+            auto *btn = new Tally<QToolButton>(name);
+            bind(btn, [ids](const Bus &bus) {
+                return std::all_of(ids.begin(), ids.end(), [&](const auto &id) { return findCue(bus, id); });
+            });
             btn->setObjectName((header ? "group" : "shot") + QString::number(row) + "_" + key);
             auto *picture = tileFace(btn, name, s.thumbnailScale);
             Thumbnail thumbnail{{}, {}, picture};
@@ -1211,8 +1259,8 @@ void Surface::draw() {
     for (int i = 0; i < s.presets.size(); ++i) {
         auto &preset = s.presets.at(i);
         const auto active = s.included(preset.layout);
-        auto *btn = new Tally<QPushButton>(preset.name, preview && s.matches(preset.layout, *preview),
-                                           program && s.matches(preset.layout, *program));
+        auto *btn = new Tally<QPushButton>(preset.name);
+        bind(btn, [this, i](const Bus &bus) { return mix->state.matches(drawnPresets.at(i).layout, bus); });
         auto *body = new QHBoxLayout(btn);
         body->setContentsMargins(12, 3, 5, 3);
         btn->setObjectName("layout" + QString::number(i));

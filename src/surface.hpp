@@ -54,6 +54,12 @@ class Surface : public QObject {
     };
     QList<Thumbnail> thumbnails;
     QSize videoSize;
+    // Implicitly shared catalog at the last rebuild. Bus state stays in Mixer.
+    int drawnScale = 0;
+    QList<Layer> drawnLayers;
+    QList<Preset> drawnPresets;
+    QMap<int, QStringList> drawnSummaries;
+    QList<std::function<void(const Bus *, const Bus *)>> tallies;
     QPointer<QWidget> editor;
 
     bool configured = false, refresh = false;

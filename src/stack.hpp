@@ -25,6 +25,9 @@ struct Frame {
 struct Choice {
     QString name, source, id = uid();
     Frame frame;
+    bool operator==(const Choice &o) const {
+        return id == o.id && name == o.name && source == o.source && frame == o.frame;
+    }
     Choice duplicate(QString label) const;
 };
 struct TileGroup {
@@ -32,6 +35,9 @@ struct TileGroup {
     QStringList members;
     QString id = uid();
     bool expanded = false;
+    bool operator==(const TileGroup &o) const {
+        return id == o.id && name == o.name && expanded == o.expanded && members == o.members;
+    }
 };
 struct Layer {
     QString id = uid();
@@ -46,6 +52,10 @@ struct Layer {
     bool collapsed = false;
     // Native scene items may outlive the tile on a bus. Keep just the tally labels.
     QMap<QString, QString> removed; // tile ID to caption
+    bool operator==(const Layer &o) const {
+        return id == o.id && color == o.color && independent == o.independent && collapsed == o.collapsed &&
+               choices == o.choices && groups == o.groups && removed == o.removed;
+    }
     bool owns(const QString &id) const { return find(id) || removed.contains(id); }
     const Choice *find(const QString &key) const;
 };
@@ -64,6 +74,7 @@ struct Preset {
     QString name;
     Layout layout;
     QString id = uid(); // Session identity for selection across reorder and rename.
+    bool operator==(const Preset &o) const { return id == o.id && name == o.name && layout == o.layout; }
 };
 struct Stack {
     QList<Layer> layers; // top first
