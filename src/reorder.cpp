@@ -234,8 +234,11 @@ void Reorder::track() {
                 x = r.right() + 1;
                 gap = tile.after;
                 into = tile.parent;
-                if (!into.isEmpty() && p.x() > r.right() + 3)
+                if (!into.isEmpty() && p.x() > r.right() + 3) {
+                    // Outside the last member, draw beyond the group border.
+                    x = tile.button->parentWidget()->geometry().right() + 1;
                     into.clear();
+                }
             }
             return marker->place(
                 {qBound(visible.left(), x, visible.right() - 2), rect.top(), 3, rect.height()});
