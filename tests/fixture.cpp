@@ -288,9 +288,35 @@ void setup() {
     require(audio, "independent audio");
     obs_set_output_source(1, audio);
 }
+void answer(QString text, QString label, QString shot = {}) {
+    QTimer::singleShot(30, window, [=] {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        require(box && box->text().contains(text), "dialog " + text);
+        if (!shot.isEmpty())
+            window->screen()->grabWindow(0).save(dir + "/" + shot + ".png");
+        for (auto *b : box->buttons())
+            if (b->text().remove('&') == label) {
+                b->click();
+                return;
+            }
+        require(false, "button " + label);
+    });
+}
 void plateMode(bool on) {
     auto *action = window->findChild<QAction *>("plateMode");
     require(action && action->isCheckable(), "Tools > Plate Mode");
+    if (on && !action->isChecked())
+        QTimer::singleShot(0, window, [] {
+            auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (box && box->windowTitle() == "Set up Plate") {
+                require(box->defaultButton() == box->button(QMessageBox::Cancel), "setup cancel default");
+                for (auto *button : box->buttons())
+                    if (button->text() == "Continue") {
+                        button->click();
+                        break;
+                    }
+            }
+        });
     if (action->isChecked() != on)
         action->trigger();
     require(action->isChecked() == on, "Plate Mode toggled");
@@ -314,6 +340,13 @@ void showDocks() {
     };
     layers = open("sourcesDock");
     layouts = open("scenesDock");
+    if (qEnvironmentVariableIsSet("PLATE_SCENES") && qEnvironmentVariable("PLATE_SCENES") == "direct") {
+        answer("[Plate] Scene A", "Cancel", "Setup");
+        auto *mode = window->findChild<QAction *>("plateMode");
+        mode->trigger();
+        OBSSourceAutoRelease other = obs_get_source_by_name("[Plate] Scene A");
+        require(!other && !mode->isChecked(), "first run cancel leaves collection untouched");
+    }
     plateMode(true);
     // Test-only arrangement, just as an operator drags docks into place.
     obs->showNormal();
@@ -388,9 +421,6 @@ template <class T> T *widget(QString name) {
 }
 void click(QString id) {
     auto *b = widget<QAbstractButton>(id);
-    if (!b->isEnabled())
-        blog(LOG_INFO, "[rehearsal] status %s",
-             qPrintable(layers->findChild<QLabel *>("plateStatus")->text()));
     require(b->isEnabled(), "disabled " + id);
     b->click();
 }
@@ -446,7 +476,7 @@ void action(int row, QString key) {
         QApplication::processEvents();
         for (auto *b : window->findChildren<QToolButton *>())
             if (b->isVisible() && b->objectName().startsWith("shot" + QString::number(row) + "_") &&
-                b->accessibleName().contains("Used in Preview")) {
+                b->accessibleName().contains("Active in Preview")) {
                 b->customContextMenuRequested(b->rect().center());
                 break;
             }
@@ -522,8 +552,8 @@ void checkMatches() {
     action(2, "include");
     for (auto key : {"layout0", "layout1"}) {
         auto *button = widget<QPushButton>(key);
-        require(button->accessibleName().contains("Matches Preview") &&
-                    button->accessibleName().contains("Matches Program"),
+        require(button->accessibleName().contains("Active in Preview") &&
+                    button->accessibleName().contains("Live on Program"),
                 "all matching layouts report both buses");
     }
     action(2, "include");
@@ -533,11 +563,11 @@ void checkMatches() {
 void checkTiles() {
     auto *camera = tile(3, "Main camera");
     auto *square = tile(3, "Split camera");
-    require(camera->accessibleDescription().contains("staged framing") &&
-                !camera->accessibleName().contains("Used in Preview") &&
-                camera->accessibleName().contains("Used in Program") &&
-                square->accessibleName().contains("Used in Preview") &&
-                !square->accessibleName().contains("Used in Program"),
+    require(!camera->accessibleDescription().contains("staged framing") &&
+                !camera->accessibleName().contains("Active in Preview") &&
+                camera->accessibleName().contains("Live on Program") &&
+                square->accessibleName().contains("Active in Preview") &&
+                !square->accessibleName().contains("Live on Program"),
             "full and split tiles have separate tallies");
     auto red = outline(camera), green = outline(tile(2, "Split slides"));
     require(red.red() > red.green() + 80 && green.green() > green.red() + 70 &&
@@ -750,7 +780,7 @@ void makeGroup(int row, QString a, QString b, QString name) {
     require(groupButton(row)->accessibleName().startsWith(name), "group created");
 }
 void editTiles() {
-    widget<QSlider>("thumbnailSize")->setValue(4);
+    widget<QSlider>("thumbnailSize")->setValue(0);
     duplicate(0, "Copy one");
     duplicate(0, "Copy two");
     tile(0, "Field")->click();
@@ -764,12 +794,12 @@ void editTiles() {
     marquee(0, first);
     auto *area = layers->findChild<QWidget *>("plate-layers")->findChild<QScrollArea *>();
     require(selected(first) && selected(last) && !selected(tile(0, "Field")) &&
-                tile(0, "Field")->accessibleName().contains("Used in Preview"),
+                tile(0, "Field")->accessibleName().contains("Active in Preview"),
             "marquee preserves preview");
     beginDrag(first, tile(1, "Maya Chen"), QPoint(18, 0));
     releaseDrag();
     require(selected(tile(1, "Copy one")) && tile(1, "Copy one")->x() < tile(1, "Copy two")->x() &&
-                tile(1, "Maya Chen")->accessibleName().contains("Used in Preview"),
+                tile(1, "Maya Chen")->accessibleName().contains("Active in Preview"),
             "move group between layers");
     key(Qt::Key_Backspace);
     auto *box = dialog<QMessageBox>();
@@ -779,21 +809,21 @@ void editTiles() {
     modifier(tile(1, "Copy two"), Qt::ControlModifier);
     key(Qt::Key_Delete);
     dialog<QMessageBox>()->button(QMessageBox::Yes)->click();
-    require(tile(0, "Field")->accessibleName().contains("Used in Program") &&
-                tile(1, "Maya Chen")->accessibleName().contains("Used in Preview"),
+    require(tile(0, "Field")->accessibleName().contains("Live on Program") &&
+                tile(1, "Maya Chen")->accessibleName().contains("Active in Preview"),
             "shared originals retained");
     for (auto *b : area->widget()->findChildren<QToolButton *>())
         require(!b->accessibleName().startsWith("Copy "), "both duplicates removed");
-    widget<QSlider>("thumbnailSize")->setValue(7);
+    widget<QSlider>("thumbnailSize")->setValue(60);
 }
 void dragLayer() {
     auto *maya = tile(1, "Maya Chen"), *jonas = tile(1, "Jonas Ellis");
-    require(maya->x() < jonas->x() && maya->accessibleName().contains("Used in Preview") &&
-                !jonas->accessibleName().contains("Used in Preview"),
+    require(maya->x() < jonas->x() && maya->accessibleName().contains("Active in Preview") &&
+                !jonas->accessibleName().contains("Active in Preview"),
             "reorder without activating shot");
     beginDrag(jonas, widget<QLabel>("summary2"), QPoint());
     releaseDrag();
-    require(tile(1, "Maya Chen")->accessibleName().contains("Used in Preview") &&
+    require(tile(1, "Maya Chen")->accessibleName().contains("Active in Preview") &&
                 tile(1, "Jonas Ellis")->x() > tile(1, "Maya Chen")->x(),
             "collapsed drop cancelled");
     editTiles();
@@ -811,7 +841,7 @@ void reorder() {
         reference = latest;
     }
     action(2, "collapse");
-    widget<QSlider>("thumbnailSize")->setValue(7);
+    widget<QSlider>("thumbnailSize")->setValue(60);
     require(tile(1, "Maya Chen")->findChild<QLabel *>("canvas")->size() == QSize(112, 63),
             "resize before drag");
     require(tile(1, "Jonas Ellis")->x() < tile(1, "Maya Chen")->x(), "initial title order");
@@ -1015,7 +1045,7 @@ void wideView() {
         screenshot("Plate-Docks");
         action(0, "collapse");
         action(4, "collapse");
-        widget<QSlider>("thumbnailSize")->setValue(6);
+        widget<QSlider>("thumbnailSize")->setValue(40);
 #ifdef __linux__
         gripMenu(1, true);
 #endif
@@ -1023,19 +1053,23 @@ void wideView() {
 #ifdef __linux__
             auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
             require(menu && menu->findChild<QAction *>("layerColor") &&
-                        menu->actions().first()->text() == "Collapse Layer" &&
+                        menu->actions().first()->text() == "Collapse layer" &&
                         menu->findChild<QAction *>("include")->isChecked() &&
-                        !menu->findChild<QAction *>("remove")->isEnabled(),
+                        menu->findChild<QAction *>("remove")->isEnabled(),
                     "grip menu offers color, collapse, hold and protected removal");
             screenshot("Plate-Layer-Menu");
             menu->close();
+            menu->findChild<QAction *>("remove")->trigger();
+            auto *error = dialog<QMessageBox>();
+            require(error->text().contains("Error code: 02."), "live layer guard");
+            error->accept();
 #endif
             tile(3, "Main camera")->click();
             frame(3, "right");
             for (auto id : {"layout0", "layout1"}) {
                 click("layout3");
                 click(id);
-                require(tile(3, "Main camera")->accessibleName().contains("Used in Preview") &&
+                require(tile(3, "Main camera")->accessibleName().contains("Active in Preview") &&
                             delta(canvasTile(3, "Main camera"), cameraTile, {8, 18, 205, 118}) < 5,
                         "both saved layouts follow the edited camera tile");
             }
@@ -1060,8 +1094,8 @@ void compactView() {
                       ->findChild<QScrollArea *>()
                       ->widget()
                       ->findChildren<QLabel *>("summary1");
-    require(labels.size() == 2 && labels[0]->accessibleName().contains("Jonas Ellis, Used in Preview") &&
-                labels[1]->accessibleName().contains("Maya Chen, Used in Program") &&
+    require(labels.size() == 2 && labels[0]->accessibleName().contains("Jonas Ellis, Active in Preview") &&
+                labels[1]->accessibleName().contains("Maya Chen, Live on Program") &&
                 outline(labels[0]) == outline(widget<QPushButton>("layout3")) &&
                 outline(labels[1]) == outline(widget<QPushButton>("layout0")),
             "collapsed preview and program");
@@ -1254,7 +1288,6 @@ void live() {
 }
 
 void arrange() {
-    click("setup");
     click("addLayer");
     enter("source", "Midnight");
     require(widget<QPushButton>("saveLayout")->isEnabled(), "new layers participate by default");
@@ -1279,8 +1312,8 @@ void arrange() {
     auto *empty = widget<QPushButton>("layout3");
     empty->click();
     require(selected(empty) && !empty->findChild<QLabel *>("tileCaption")->isEnabled() &&
-                empty->accessibleName() == "Split screen" && !widget<QPushButton>("saveLayout")->isEnabled(),
-            "no empty layout recall, tally or save");
+                empty->accessibleName() == "Split screen" && widget<QPushButton>("saveLayout")->isEnabled(),
+            "ignored layers save without tally");
     for (int row = 0; row < 3; ++row)
         action(row, "include");
     click("layout0");
@@ -1315,7 +1348,7 @@ void dropStill() {
     auto prior = sample("before-drop");
     dropFile("slides.png");
     QTimer::singleShot(650, [prior] {
-        require(tile(0, "slides.png")->accessibleName().contains("Used in Preview") &&
+        require(tile(0, "slides.png")->accessibleName().contains("Active in Preview") &&
                     delta(sample("after-drop"), prior) == 0,
                 "image dropped as shot off air");
         take(true, 250);
@@ -1413,8 +1446,6 @@ void handoff() {
     require(!window->findChild<QAction *>("plateMode")->isChecked(),
             "collection change restored native mode");
     showDocks();
-    if (auto *start = layers->findChild<QPushButton *>("setup"); start && start->isVisible())
-        click("setup");
     click("layout0");
     plateMode(false);
     auto jonas = previewItem("Jonas Ellis");
@@ -1424,8 +1455,8 @@ void handoff() {
     plateMode(true);
     auto both = [&] {
         require(widget<QPushButton>("layout0")->isEnabled() &&
-                    tile(1, "Jonas Ellis")->accessibleName().contains("Used in Preview") &&
-                    tile(1, "Maya Chen")->accessibleName().contains("Used in Preview") &&
+                    tile(1, "Jonas Ellis")->accessibleName().contains("Active in Preview") &&
+                    tile(1, "Maya Chen")->accessibleName().contains("Active in Preview") &&
                     obs_sceneitem_visible(jonas) && obs_sceneitem_visible(maya),
                 "native overlap retained");
     };
@@ -1448,46 +1479,15 @@ void handoff() {
     };
     auto *banner = add("Native banner", "banner");
     auto *badge = add("Native badge", "Field");
-    int position = obs_sceneitem_get_order_position(banner) - 1;
-    obs_sceneitem_set_order_position(banner, position);
-    vec2 pos;
-    vec2_set(&pos, 0, 100);
-    obs_sceneitem_set_pos(badge, &pos);
-    auto bannerSource = QString(obs_source_get_uuid(obs_sceneitem_get_source(banner)));
-    QTimer::singleShot(500, [position, bannerSource] {
-        require(obs_sceneitem_visible(previewItem("Jonas Ellis")) &&
-                    !obs_sceneitem_visible(previewItem("Maya Chen")),
-                "native changes survive with Plate off");
-        plateMode(true);
-        require(tile(1, "Jonas Ellis")->accessibleName().contains("Used in Preview") &&
-                    tile(1, "Maya Chen")->accessibleName().contains("Used in Program"),
-                "re-read actual native items");
-        click("layout3");
-        click("layout0");
-        require(obs_sceneitem_get_order_position(previewItem("Native banner")) == position &&
-                    obs_sceneitem_visible(previewItem("Native badge")),
-                "layout kept native slots");
-        require(delta(sample("native-offair"), QImage(dir + "/A.png")) < 4, "mode switch off air");
-        take();
-        QTimer::singleShot(1600, [position, bannerSource] {
-            auto banner = previewItem("Native banner"), badge = previewItem("Native badge");
-            require(banner && badge &&
-                        bannerSource == obs_source_get_uuid(obs_sceneitem_get_source(banner)) &&
-                        obs_sceneitem_get_order_position(banner) == position,
-                    "native items follow Take by reference");
-            vec2 pos;
-            obs_sceneitem_get_pos(badge, &pos);
-            require(qAbs(pos.y - 100) < .1 && obs_sceneitem_visible(badge),
-                    "native transform and visibility");
-            auto first = sample("native-taken");
-            require(first.pixelColor(8, 8).green() > 190, "native overlay delivered");
-            take();
-            QTimer::singleShot(1600, [first] {
-                require(delta(first, sample("native-repeat")) < 3, "repeated native output");
-                movieFade();
-            });
-        });
-    });
+    require(banner && badge, "unexpected items staged");
+    obs_sceneitem_remove(maya);
+    plateMode(true);
+    require(!previewItem("Native banner") && !previewItem("Native badge") && previewItem("Maya Chen"),
+            "repair owned scene");
+    tile(1, "Maya Chen")->click();
+    click("layout0");
+    require(delta(sample("native-offair"), QImage(dir + "/A.png")) < 4, "mode switch off air");
+    movieFade();
 }
 #endif
 void switchCollections() {
@@ -1495,7 +1495,7 @@ void switchCollections() {
     QTimer::singleShot(1300, [] {
         showDocks();
         QTimer::singleShot(500, [] {
-            require(widget<QPushButton>("setup"), "separate collection starts empty");
+            require(widget<QPushButton>("addLayer"), "separate collection starts empty");
             obs_frontend_set_current_scene_collection("Rehearsal");
             QTimer::singleShot(1900, [] {
                 require(delta(sample("returned"), QImage(dir + "/A.png")) < 4, "collection round trip");
@@ -1503,67 +1503,12 @@ void switchCollections() {
                 handoff();
 #else
                 showDocks();
-                if (auto *start = layers->findChild<QPushButton *>("setup"); start && start->isVisible())
-                    click("setup");
                 dropStill();
 #endif
             });
         });
     });
 }
-#ifdef __linux__
-// The three launches have independent OBS homes. The collection is copied
-// verbatim, first alone and then alongside its two immutable PNG files.
-void portable(QString mode) {
-    showDocks();
-    obs_frontend_set_preview_program_mode(true);
-    auto capture = [mode] {
-        auto *status = layers->findChild<QLabel *>("plateStatus");
-        bool missing = mode == "missing";
-        require(status && status->text().contains("Missing graphics") == missing, "cold load graphic status");
-        if (missing)
-            require(status->isVisible() && status->text().contains("Maya Chen") &&
-                        status->text().contains("slides"),
-                    "visible missing title and still warning");
-        auto program = sample(mode + "-program");
-        auto preview = window->screen()->grabWindow(0, 20, 100, 540, 286).toImage().scaled(320, 180);
-        preview.save(dir + "/" + mode + "-preview.png");
-        if (mode == "prepare") {
-            require(program.pixelColor(10, 10).green() > 180 && delta(program, preview) > 45,
-                    "distinct original shots");
-        } else if (missing) {
-            require(program.pixelColor(10, 10).green() < 10, "missing content absent from actual output");
-            screenshot("Missing-Graphics");
-        } else {
-            require(delta(program, QImage(dir + "/prepare-program.png")) < 3 &&
-                        delta(preview, QImage(dir + "/prepare-preview.png")) < 3,
-                    "restored Program and native Preview pixels");
-        }
-        obs_remove_raw_video_callback(video, nullptr);
-        blog(LOG_INFO, "[rehearsal] PASS portable %s", mode.toUtf8().constData());
-        window->close();
-    };
-    if (mode != "prepare") {
-        QTimer::singleShot(1500, capture);
-        return;
-    }
-    artwork();
-    QTimer::singleShot(800, [capture] {
-        click("setup");
-        dropFile("slides.png");
-        dropFile("Maya Chen.png");
-        QTimer::singleShot(800, [capture] {
-            take();
-            QTimer::singleShot(1100, [capture] {
-                frame(1, "right");
-                // Selection handles are transient. Compare the same undecorated Preview on both launches.
-                drag(620, 340, 620, 340);
-                QTimer::singleShot(1000, capture);
-            });
-        });
-    });
-}
-#endif
 void editGrid() {
     auto button = [](int i) { return widget<QPushButton>("layout" + QString::number(i)); };
     auto *first = button(0), *second = button(1), *third = button(2), *last = button(3);
@@ -1586,7 +1531,7 @@ void editGrid() {
     releaseDrag();
     require(button(0)->accessibleName().startsWith("Spare") &&
                 button(1)->accessibleName().startsWith("Test") && selected(button(0)) &&
-                selected(button(1)) && button(2)->accessibleName().contains("Matches Preview"),
+                selected(button(1)) && button(2)->accessibleName().contains("Active in Preview"),
             "group drag preserves order, selection and Preview");
     key(Qt::Key_Backspace);
     auto *box = dialog<QMessageBox>();
@@ -1602,7 +1547,7 @@ void editGrid() {
     beginDrag(second, first, QPoint(-24, 0));
     releaseDrag();
     require(button(0)->accessibleName().startsWith("Quiet") &&
-                button(1)->accessibleName().contains("Matches Preview"),
+                button(1)->accessibleName().contains("Active in Preview"),
             "reflowed drag leaves Mic staged");
     obs->resizeDocks({layouts, layers}, {190, 540}, Qt::Horizontal);
     obs->resizeDocks({layers}, {405}, Qt::Vertical);
@@ -1642,7 +1587,6 @@ void audioTiles(int step = 0) {
     }
     switch (step) {
     case 0: {
-        click("setup");
         click("addLayer");
         OBSDataAutoRelease settings = obs_data_create();
         obs_data_set_int(settings, "color", 0xffcc5522);
@@ -1656,14 +1600,13 @@ void audioTiles(int step = 0) {
         break;
     }
     case 1: {
-        if (swap)
-            click("setup");
+
         {
             std::lock_guard guard(frameLock);
             reference = latest;
             require(reference.pixelColor(90, 60).blue() > 140, "visible video behind mic");
         }
-        widget<QSlider>("thumbnailSize")->setValue(4);
+        widget<QSlider>("thumbnailSize")->setValue(0);
         hoverAdd(1);
         auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
         auto *create = menu ? menu->findChild<QAction *>("plate_mic") : nullptr;
@@ -1700,7 +1643,7 @@ void audioTiles(int step = 0) {
         break;
     }
     case 2:
-        require(tile(1, "Presenter")->accessibleName().contains("Used in Preview"), "mic recalled");
+        require(tile(1, "Presenter")->accessibleName().contains("Active in Preview"), "mic recalled");
         checkMeter(0, "Presenter");
         checkMeter(1, "Presenter");
         require(!tile(2, "Set")->findChild<QWidget *>("audioMeter"), "no meter on color source");
@@ -1722,7 +1665,7 @@ void audioTiles(int step = 0) {
         auto id = mic->objectName().mid(6);
         beginDrag(mic, tile(0, "Presenter"), QPoint(20, 0));
         releaseDrag();
-        require(widget<QToolButton>("shot0_" + id)->accessibleName().contains("Used in Program"),
+        require(widget<QToolButton>("shot0_" + id)->accessibleName().contains("Live on Program"),
                 "live audio drag");
         action(0, "removeChoice");
         dialog<QMessageBox>()->button(QMessageBox::Yes)->click();
@@ -1747,7 +1690,7 @@ void audioTiles(int step = 0) {
         click("layout0");
         click("layout3");
         for (auto name : {"Presenter", "Guest"})
-            require(tile(0, name)->accessibleName().contains("Used in Preview"), "multi-input recall");
+            require(tile(0, name)->accessibleName().contains("Active in Preview"), "multi-input recall");
         take(true, 250);
         break;
     }
@@ -1768,7 +1711,8 @@ void audioTiles(int step = 0) {
                     group->accessibleName().contains("Program"),
                 "one input meter in group");
         click("layout2");
-        require(groupButton(0)->accessibleName().contains("Preview 1 of 2"), "older partial recall");
+        require(groupButton(0)->accessibleName().contains("Active in Preview"),
+                "older recall includes entire group");
         {
             std::lock_guard guard(frameLock);
             require(!mismatch, "audio and layout edits leave video unchanged");
@@ -1789,9 +1733,9 @@ void audioTiles(int step = 0) {
 // Use a half-volume capture so replacing a movie, muting, or mixing it twice is observable.
 void audioStep(int step = 0) {
     static int prior = 0;
-    static const float expected[] = {0, 0, .0625f, .0625f, .03125f, .03125f, .03125f, .03125f, 0};
-    static const char *names[] = {"setup", "preview",         "movie",       "inset", "capture",
-                                  "held",  "both references", "native only", "hidden"};
+    static const float expected[] = {0, 0, .0625f, .0625f, .03125f, .03125f, .03125f, 0, 0};
+    static const char *names[] = {"setup", "preview",           "movie",   "inset", "capture",
+                                  "held",  "unmanaged removed", "cleared", "hidden"};
     const int count = sound;
     if (step) {
         const auto peak = rightPeak.load();
@@ -1801,7 +1745,6 @@ void audioStep(int step = 0) {
     }
     switch (step) {
     case 0: {
-        click("setup");
         OBSSceneAutoRelease bank = obs_scene_create("Inputs");
         OBSDataAutoRelease opts = obs_data_create();
         obs_data_set_string(opts, "local_file", (dir + "/Recording.mov").toUtf8());
@@ -1814,7 +1757,7 @@ void audioStep(int step = 0) {
         OBSSourceAutoRelease base = obs_source_create("image_source", "Backdrop", nullptr, nullptr);
         require(base && obs_scene_add(bank, base), "base input");
         click("addLayer");
-        require(!widget<QPushButton>("saveLayout")->isEnabled(), "empty layer cannot create a layout");
+        require(widget<QPushButton>("saveLayout")->isEnabled(), "empty selection is a layout");
         enter("source", "Backdrop");
         click("clearLayer0");
         click("addLayer");
@@ -1841,7 +1784,7 @@ void audioStep(int step = 0) {
         }
         action(0, "removeChoice");
         dialog<QMessageBox>()->button(QMessageBox::Yes)->click();
-        require(widget<QToolButton>("clearLayer0")->accessibleName().contains("Used in Preview"),
+        require(widget<QToolButton>("clearLayer0")->accessibleName().contains("Active in Preview"),
                 "removed movie absent in Preview");
         rightPeak = 0;
         prior = sound;
@@ -1965,30 +1908,30 @@ void deleteLast(bool swap, QString margin) {
     auto old = tile(1, "Blue")->objectName();
     action(1, "removeChoice");
     dialog<QMessageBox>()->button(QMessageBox::Yes)->click();
+    require(widget<QToolButton>("removed1")->accessibleName() == "Blue, Live on Program",
+            "removed tile live tally");
+    screenshot("Plate-Removed");
     auto preset = [] { return widget<QPushButton>("layout6")->accessibleName(); };
-    require(preset().contains("Matches Preview") && !preset().contains("Matches Program"),
+    require(preset().contains("Active in Preview") && !preset().contains("Live on Program"),
             "empty catalog still live");
     take();
     QTimer::singleShot(1500, [=] {
         action(1, "collapse");
-        if (swap)
-            require(widget<QLabel>("summary1")->accessibleName().startsWith("Removed") &&
-                        widget<QLabel>("summary1")->accessibleName().contains("Used in Preview"),
-                    "collapsed snapshot");
+        require(!widget<QLabel>("summary1")->accessibleName().contains("Blue"), "retired from summary");
         action(1, "collapse");
-        require(widget<QToolButton>("clearLayer1")->accessibleName().contains("Used in Preview") != swap &&
-                    preset().contains("Matches Preview") != swap,
+        require(widget<QToolButton>("clearLayer1")->accessibleName().contains("Active in Preview") &&
+                    preset().contains("Active in Preview"),
                 "empty lane tally");
         click("layout6");
-        require(widget<QToolButton>("clearLayer1")->accessibleName().contains("Used in Preview"),
+        require(widget<QToolButton>("clearLayer1")->accessibleName().contains("Active in Preview"),
                 "recall clears returned source");
         enter("source", "Blue", 1);
         auto *fresh = tile(1, "Blue");
         require(fresh->objectName() != old && !fresh->accessibleName().contains("Program") &&
-                    !preset().contains("Matches Preview"),
+                    !preset().contains("Active in Preview"),
                 "new tile does not inherit deleted identity");
         click("layout6");
-        require(widget<QToolButton>("clearLayer1")->accessibleName().contains("Used in Preview"),
+        require(widget<QToolButton>("clearLayer1")->accessibleName().contains("Active in Preview"),
                 "old layout still clears");
         QTimer::singleShot(400, [=] {
             obs_remove_raw_video_callback(video, nullptr);
@@ -2014,11 +1957,11 @@ void deletePair(bool swap, QImage live, QString margin) {
     require(box->text().contains("2 selected tiles"), "batch deletion on air");
     box->button(QMessageBox::Yes)->click();
     auto clear = [] { return widget<QToolButton>("clearLayer1")->accessibleName(); };
-    require(clear().contains("Used in Preview") && !clear().contains("Program"), "no false clear tally");
+    require(clear().contains("Active in Preview") && !clear().contains("Program"), "no false clear tally");
     for (auto id : {"layout4", "layout5"}) {
         click("layout3");
         click(id);
-        require(clear().contains("Used in Preview") &&
+        require(clear().contains("Active in Preview") &&
                     !widget<QPushButton>(id)->accessibleName().contains("Program"),
                 "deleted selection recalls an explicit clear");
     }
@@ -2028,16 +1971,13 @@ void deletePair(bool swap, QImage live, QString margin) {
         take(true, 350);
         QTimer::singleShot(1550, [=] {
             auto next = sample("delete-next");
-            require(next.pixelColor(280, 90).blue() > 235 &&
-                        widget<QPushButton>("saveLayout")->isEnabled() != swap,
-                    "only blue taken, swapped snapshot is not a layout");
+            require(next.pixelColor(280, 90).blue() > 235 && widget<QPushButton>("saveLayout")->isEnabled(),
+                    "only blue taken and no obsolete selection");
             click("clearLayer0");
-            if (swap)
-                require(widget<QLabel>("summary1")->accessibleName().contains("Used in Preview"),
-                        "unrelated edit keeps returned item");
+            require(!layers->findChild<QToolButton *>("removed1"), "deleted tile retired");
             take();
             QTimer::singleShot(1500, [=] {
-                require(sample("delete-back") == (swap ? live : next), "exact take-back after deletion");
+                require(sample("delete-back").pixelColor(280, 90).red() < 10, "removed tile cannot return");
                 click("layout3");
                 take();
                 QTimer::singleShot(1450, [=] { deleteLast(swap, margin); });
@@ -2055,26 +1995,27 @@ void movePair(bool swap, QString margin) {
         releaseDrag();
         auto *blue = tile(1, "Blue");
         auto *red = widget<QToolButton>(id);
-        require(red->accessibleName().contains("Used in Program") &&
-                    blue->accessibleName().contains("Used in Program") &&
-                    blue->accessibleName().contains("Used in Preview") &&
-                    widget<QPushButton>("layout3")->accessibleName().contains("Matches Preview"),
+        require(red->accessibleName().contains("Live on Program") &&
+                    blue->accessibleName().contains("Live on Program") &&
+                    blue->accessibleName().contains("Active in Preview") &&
+                    widget<QPushButton>("layout3")->accessibleName().contains("Active in Preview"),
                 "merged layout retains both shots");
         require(sample("pair-after-move") == pair, "move leaves Program alone");
         click("clearLayer1");
         modifier(tile(1, "Red"), Qt::ShiftModifier);
         modifier(tile(1, "Blue"), Qt::ShiftModifier);
-        require(widget<QPushButton>("layout3")->accessibleName().contains("Matches Preview"),
+        require(widget<QPushButton>("layout3")->accessibleName().contains("Active in Preview"),
                 "shift toggles both");
         modifier(tile(1, "Blue"), Qt::ShiftModifier);
-        require(!tile(1, "Blue")->accessibleName().contains("Used in Preview") &&
-                    tile(1, "Red")->accessibleName().contains("Used in Preview"),
+        require(!tile(1, "Blue")->accessibleName().contains("Active in Preview") &&
+                    tile(1, "Red")->accessibleName().contains("Active in Preview"),
                 "shift hides only blue");
         modifier(tile(1, "Blue"), Qt::ShiftModifier);
         auto *layout = widget<QPushButton>("layout3");
         layout->customContextMenuRequested(layout->rect().center());
         auto *popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
-        require(popup && popup->actions().first()->text() == "Update from Preview", "update layout");
+        require(popup && popup->actions().first()->text() == "Replace layout with current Preview",
+                "update layout");
         popup->hide();
         popup->actions().first()->trigger();
         makeGroup(1, "Red", "Blue", "Pair");
@@ -2082,15 +2023,15 @@ void movePair(bool swap, QString margin) {
         require(image.pixelColor(20, 90).blue() > 230 && image.pixelColor(280, 90).red() > 230,
                 "group shows bounded red over blue");
         modifier(groupButton(1), Qt::ShiftModifier);
-        require(widget<QToolButton>("clearLayer1")->accessibleName().contains("Used in Preview"),
+        require(widget<QToolButton>("clearLayer1")->accessibleName().contains("Active in Preview"),
                 "toggle whole group off");
         groupButton(1)->click();
-        require(widget<QPushButton>("layout3")->accessibleName().contains("Matches Preview"),
+        require(widget<QPushButton>("layout3")->accessibleName().contains("Active in Preview"),
                 "cue whole group");
         click("expandGroup");
         QTimer::singleShot(400, [=] {
             tile(1, "Red")->click();
-            require(tile(1, "Blue")->accessibleName().contains("Used in Preview"),
+            require(tile(1, "Blue")->accessibleName().contains("Active in Preview"),
                     "child selects without replacing group");
             beginDrag(tile(1, "Red"), tile(1, "Blue"), QPoint(-20, 0));
             releaseDrag();
@@ -2101,8 +2042,8 @@ void movePair(bool swap, QString margin) {
                 auto covered = sample("covered");
                 require(covered.pixelColor(20, 90).blue() > 235 && covered.pixelColor(280, 90).blue() > 235,
                         "rightmost blue covers red");
-                require(widget<QToolButton>(id)->accessibleName().contains("Used in Preview") &&
-                            tile(1, "Blue")->accessibleName().contains("Used in Preview") &&
+                require(widget<QToolButton>(id)->accessibleName().contains("Active in Preview") &&
+                            tile(1, "Blue")->accessibleName().contains("Active in Preview") &&
                             widget<QPushButton>("saveLayout")->isEnabled(),
                         "returned snapshot");
                 take();
@@ -2110,8 +2051,8 @@ void movePair(bool swap, QString margin) {
                     require(sample("pair-back") == (swap ? pair : covered), "exact take-back");
                     click("clearLayer1");
                     click("layout3");
-                    require(tile(1, "Blue")->accessibleName().contains("Used in Preview") &&
-                                widget<QToolButton>(id)->accessibleName().contains("Used in Preview") &&
+                    require(tile(1, "Blue")->accessibleName().contains("Active in Preview") &&
+                                widget<QToolButton>(id)->accessibleName().contains("Active in Preview") &&
                                 widget<QPushButton>("saveLayout")->isEnabled(),
                             "both shots kept in layout");
                     option(groupButton(1), "ungroup");
@@ -2133,7 +2074,7 @@ void moveLive(bool swap) {
     frame(0, "right");
     enter("source", "Blue", 1);
     enter("saveLayout", "Pair");
-    widget<QSlider>("thumbnailSize")->setValue(4);
+    widget<QSlider>("thumbnailSize")->setValue(0);
     QTimer::singleShot(600, [=] {
         auto before = surround();
         click("clearLayer0");
@@ -2141,8 +2082,8 @@ void moveLive(bool swap) {
         QTimer::singleShot(650, [=] {
             auto after = surround();
             require(before.section('/', 0, 0) == after.section('/', 0, 0), "Clear preserves Preview theme");
-            require(tile(1, "Blue")->accessibleName().contains("Used in Preview") &&
-                        !tile(0, "Red")->accessibleName().contains("Used in Preview"),
+            require(tile(1, "Blue")->accessibleName().contains("Active in Preview") &&
+                        !tile(0, "Red")->accessibleName().contains("Active in Preview"),
                     "Clear hides only the overlay");
             click("layout3");
             take();
@@ -2184,7 +2125,8 @@ void swapTake(int pass) {
         const auto rect = save->geometry();
         auto *button = widget<QPushButton>(blue ? "layout1" : "layout0");
         const auto initial = button->accessibleName();
-        require(initial.contains("Matches Preview") && !initial.contains("Matches Program"), "staged tally");
+        require(initial.contains("Active in Preview") && !initial.contains("Live on Program"),
+                "staged tally");
         {
             std::lock_guard guard(frameLock);
             ramp.clear();
@@ -2221,8 +2163,8 @@ void swapTake(int pass) {
                         "relayout across a Fade");
 #endif
             auto *b = widget<QPushButton>(blue ? "layout1" : "layout0");
-            require(b->accessibleName().contains("Matches Program") &&
-                        b->accessibleName().contains("Matches Preview") != swap,
+            require(b->accessibleName().contains("Live on Program") &&
+                        b->accessibleName().contains("Active in Preview") != swap,
                     "tally follows OBS swap setting");
             {
                 std::lock_guard guard(frameLock);
@@ -2244,7 +2186,6 @@ void cancelTbar() {
     if (qEnvironmentVariable("PLATE_SWAP") == "on") {
         OBSSourceAutoRelease scene = obs_frontend_get_current_preview_scene();
         require(scene && !qstrcmp(obs_source_get_name(scene), "Rehearsal"), "ordinary Preview after swap");
-        click("setup");
     }
     click("layout1");
     QSlider *bar = nullptr;
@@ -2257,7 +2198,7 @@ void cancelTbar() {
     const auto pos = blue->geometry(), shot = clear->geometry();
     auto check = [=](bool locked) {
         require(blue && clear && blue->isVisible() && clear->isVisible() && blue->geometry() == pos &&
-                    clear->geometry() == shot && blue->accessibleName().contains("Matches Preview"),
+                    clear->geometry() == shot && blue->accessibleName().contains("Active in Preview"),
                 "T-bar retains controls and staged tally");
         OBSSourceAutoRelease scene = obs_frontend_get_current_preview_scene();
         auto *item = obs_scene_find_source(obs_scene_from_source(scene), "Blue");
@@ -2288,10 +2229,11 @@ void cancelTbar() {
                 require(transition()->isEnabled() && sample("cancel").pixelColor(160, 90).red() > 235,
                         "cancellation returns to red Program");
                 click("clearLayer0");
-                require(widget<QToolButton>("clearLayer0")->accessibleName().contains("Used in Preview"),
+                require(widget<QToolButton>("clearLayer0")->accessibleName().contains("Active in Preview"),
                         "Clear immediately after cancel");
                 click("layout0");
-                require(tile(0, "Red")->accessibleName().contains("Used in Preview"), "recall after cancel");
+                require(tile(0, "Red")->accessibleName().contains("Active in Preview"),
+                        "recall after cancel");
                 blog(LOG_INFO, "[rehearsal] T-bar cancelled, Clear and recall restored");
                 swapTake(0);
             });
@@ -2302,11 +2244,10 @@ void swapTest() {
     showDocks();
     obs_frontend_set_preview_program_mode(true);
     QTimer::singleShot(900, [] {
-        click("setup");
         click("addLayer"); // Background for the later live move.
         click("addLayer");
         click("clearLayer0");
-        require(!widget<QPushButton>("saveLayout")->isEnabled(), "clear is not a source");
+        require(widget<QPushButton>("saveLayout")->isEnabled(), "empty layer is saved");
         for (auto name : {"Red", "Blue"}) {
             OBSDataAutoRelease settings = obs_data_create();
             obs_data_set_int(settings, "color", !qstrcmp(name, "Blue") ? 0xffff0000 : 0xff0000ff);
@@ -2321,8 +2262,8 @@ void swapTest() {
         enter("saveLayout", "Clear");
         click("layout1");
         click("layout2");
-        require(widget<QToolButton>("clearLayer0")->accessibleName().contains("Used in Preview") &&
-                    !tile(0, "Blue")->accessibleName().contains("Used in Preview"),
+        require(widget<QToolButton>("clearLayer0")->accessibleName().contains("Active in Preview") &&
+                    !tile(0, "Blue")->accessibleName().contains("Active in Preview"),
                 "clear preset recalled");
         click("layout0");
         take(true, 350);
@@ -2337,7 +2278,7 @@ void directSwitch(int step = 0) {
     blog(LOG_INFO, "[live] %d %s peak %.5f", step, qPrintable(color.name()), peak);
     if (step) {
         require(sound > prior + 4 && !doubled, "global audio while switching live");
-        bool mic = step >= 8 && step <= 12;
+        bool mic = (step >= 8 && step <= 14) || step == 16;
         require(std::abs(peak - (mic ? .03125f : 0.f)) < .002f, "live mic follows tiles");
     }
     auto press = [](QToolButton *b) {
@@ -2357,7 +2298,6 @@ void directSwitch(int step = 0) {
     switch (step) {
     case 0: {
         require(!obs_frontend_preview_program_mode_active(), "fresh normal mode");
-        click("setup");
         click("addLayer");
         for (auto name : {"Red", "Blue", "Green"}) {
             OBSDataAutoRelease settings = obs_data_create();
@@ -2373,7 +2313,7 @@ void directSwitch(int step = 0) {
         OBSSourceAutoRelease mic = obs_source_create("plate_mic", "Host", nullptr, nullptr);
         obs_source_set_volume(mic, .5f);
         enter("source", "Host");
-        widget<QSlider>("thumbnailSize")->setValue(4);
+        widget<QSlider>("thumbnailSize")->setValue(0);
         setTransition(false, 0);
         break;
     }
@@ -2383,42 +2323,26 @@ void directSwitch(int step = 0) {
         press(tile(0, "Red"));
         break;
     case 2: {
-        require(color.red() > 235 && tile(0, "Red")->accessibleName() == "Red, Used in Program",
+        require(color.red() > 235 && tile(0, "Red")->accessibleName() == "Red, Live on Program",
                 "live Cut and red tally");
         enter("saveLayout", "Red");
-        setTransition(true, 500);
+        setTransition(true, 900);
         break;
     }
-    case 3:
-    case 4: {
-        {
-            std::lock_guard guard(frameLock);
-            sampleRamp = false;
-            int mixed = 0, last = -255;
-            for (int v : ramp) {
-                if (step == 3)
-                    v = -v;
-                require(v >= last - 10, "no reversal in direct Fade");
-                last = v;
-                mixed += std::abs(v) < 240;
-            }
-            blog(LOG_INFO, "[live] 500 ms Fade, %d intermediate frames, stray %d", mixed, int(strayFrame));
-            require(!strayFrame && mixed >= 2 && mixed < 23, "native Fade ramp");
-        }
+    case 3: {
+        require(color.green() > 235 && tile(0, "Green")->accessibleName().contains("Program"),
+                "interrupted Fade delivers Green");
         OBSSourceAutoRelease tr = obs_frontend_get_current_transition();
         require(!qstrcmp(obs_source_get_unversioned_id(tr), "fade_transition") &&
-                    obs_frontend_get_transition_duration() == 500,
+                    obs_frontend_get_transition_duration() == 900,
                 "native setting retained");
-        if (step == 3) {
-            require(color.blue() > 235 && tile(0, "Blue")->accessibleName() == "Blue, Used in Program",
-                    "third shot ignored");
-            enter("saveLayout", "Blue");
-        } else {
-            require(color.red() > 235 && tile(0, "Red")->accessibleName() == "Red, Used in Program",
-                    "busy Clear ignored");
-            setTransition(false, 0);
-            click("layout1");
-        }
+        break;
+    }
+    case 4: {
+        require(color.red() < 10 && color.blue() < 10 && color.green() < 10, "interrupt with Clear");
+        setTransition(false, 0);
+        press(tile(0, "Blue"));
+        QTimer::singleShot(450, [] { enter("saveLayout", "Blue"); });
         break;
     }
     case 5: {
@@ -2443,7 +2367,7 @@ void directSwitch(int step = 0) {
         press(groupButton(0));
         break;
     case 7: {
-        require(color.red() > 235 && groupButton(0)->accessibleName().contains("Used in Program"),
+        require(color.red() > 235 && groupButton(0)->accessibleName().contains("Live on Program"),
                 "group live");
         auto *meter = groupButton(0)->findChild<QWidget *>("audioMeter");
         require(meter && meter->isVisible(), "group meter");
@@ -2461,12 +2385,12 @@ void directSwitch(int step = 0) {
         break;
     }
     case 8:
-        require(color.red() > 235 && groupButton(0)->accessibleName().contains("Used in Preview"),
+        require(color.red() > 235 && groupButton(0)->accessibleName().contains("Active in Preview"),
                 "Studio starts from Program");
         click("layout1");
         break;
     case 9:
-        require(color.red() > 235 && tile(0, "Blue")->accessibleName().contains("Used in Preview"),
+        require(color.red() > 235 && tile(0, "Blue")->accessibleName().contains("Active in Preview"),
                 "no leak from Studio");
         obs_frontend_set_preview_program_mode(false);
         break;
@@ -2485,8 +2409,8 @@ void directSwitch(int step = 0) {
         click("layout0");
         break;
     case 13: {
-        require(color.red() > 235 && groupButton(0)->accessibleName().contains("Program 1 of 2"),
-                "partial group live");
+        require(color.red() > 235 && groupButton(0)->accessibleName().contains("Live on Program"),
+                "earlier layout activates group");
         plateMode(false);
         OBSSourceAutoRelease scene = obs_frontend_get_current_scene();
         auto *red = obs_scene_find_source(obs_scene_from_source(scene), "Red");
@@ -2543,32 +2467,32 @@ void directSwitch(int step = 0) {
         click("layout1");
         break;
     case 23:
-        require(color.blue() > 235 && groupButton(0)->accessibleName().contains("Program 1 of 2"),
-                "earlier layout recalls only Blue");
+        require(color.green() > 235 && color.red() > 235 &&
+                    groupButton(0)->accessibleName().contains("Live on Program"),
+                "earlier layout recalls whole pair");
         finish();
         return;
     }
     if (step == 2 || step == 3) {
-        {
-            std::lock_guard guard(frameLock);
-            ramp.clear();
-            sampleRamp = true;
-            strayFrame = false;
-        }
-        QPointer<QToolButton> origin = tile(0, step == 2 ? "Red" : "Blue"), green = tile(0, "Green");
-        QPointer<QToolButton> busy = step == 2 ? green.data() : widget<QToolButton>("clearLayer0");
+        QPointer<QToolButton> origin = tile(0, step == 2 ? "Red" : "Green");
+        QPointer<QToolButton> busy = step == 2 ? tile(0, "Green") : widget<QToolButton>("clearLayer0");
         press(tile(0, step == 2 ? "Blue" : "Red"));
-        QTimer::singleShot(100, Qt::PreciseTimer, [=] {
+        QTimer::singleShot(150, Qt::PreciseTimer, [=] {
             OBSSourceAutoRelease tr = obs_get_output_source(0);
-            OBSSourceAutoRelease dst = obs_transition_get_source(tr, OBS_TRANSITION_SOURCE_B);
-            require(dst, "second click during blend");
-            require(origin && green && busy && origin->isVisible() && busy->isVisible() &&
-                        origin->accessibleName().contains("Used in Program") &&
-                        !green->accessibleName().contains("Program"),
-                    "live tally stable during blend");
+            OBSSourceAutoRelease target = obs_transition_get_source(tr, OBS_TRANSITION_SOURCE_B);
+            OBSSource dst = target.Get();
+            require(dst && origin && busy && origin->isVisible() && busy->isVisible() &&
+                        origin->accessibleName().contains("Live on Program"),
+                    "transition stable before interruption");
             blog(LOG_INFO, "[live] attempt %s at %.3f", step == 2 ? "Green" : "Clear",
                  obs_transition_get_time(tr));
             press(busy);
+            QTimer::singleShot(85, [=] {
+                OBSSourceAutoRelease tr = obs_get_output_source(0);
+                OBSSourceAutoRelease a = obs_transition_get_source(tr, OBS_TRANSITION_SOURCE_A);
+                OBSSourceAutoRelease b = obs_transition_get_source(tr, OBS_TRANSITION_SOURCE_B);
+                require(a.Get() == dst.Get() && b, "previous destination becomes only outgoing scene");
+            });
         });
     }
     QTimer::singleShot(780, [step] {
@@ -2585,16 +2509,50 @@ void start() {
     obs_add_raw_video_callback(&vi, video, nullptr);
     if (qEnvironmentVariableIsSet("PLATE_SWAP"))
         return swapTest();
-#ifdef __linux__
     if (qEnvironmentVariable("PLATE_SCENES") == "direct" || qEnvironmentVariable("PLATE_SCENES") == "copy") {
-        showDocks();
         obs_frontend_set_preview_program_mode(true);
-        QTimer::singleShot(1000, [] {
-            auto *b = widget<QPushButton>("setup");
-            require(!b->isEnabled(), "guard unsafe duplication settings");
-            b->click();
-            OBSSourceAutoRelease bank = obs_get_source_by_name("Plate A");
-            require(!bank, "no unsafe setup");
+        QTimer::singleShot(800, [] {
+            showDocks();
+            const int index = qEnvironmentVariable("PLATE_SCENES") == "direct" ? 0 : 1;
+            auto *mode = window->findChild<QAction *>("plateMode");
+            auto test = [&](QString label) {
+                for (auto *bar : window->findChildren<QSlider *>()) {
+                    if (bar->property("class") != "slider-tbar" && bar->maximum() != 1023)
+                        continue;
+                    for (auto *b : bar->parentWidget()->findChildren<QPushButton *>(
+                             QString(), Qt::FindDirectChildrenOnly)) {
+                        if (b->property("class") != "icon-dots-vert" &&
+                            b->property("themeID") != "menuIconSmall")
+                            continue;
+                        QTimer::singleShot(50, window, [=] {
+                            auto *m = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+                            require(m && m->actions().size() == 3 && m->actions().at(0)->isChecked() &&
+                                        !m->actions().at(1)->isChecked(),
+                                    "native preferences corrected");
+                            auto *a = m->actions().at(index);
+                            m->close();
+                            answer("will disable Plate Mode.", label, label == "Cancel" ? "Preference" : "");
+                            a->trigger();
+                        });
+                        b->click();
+                        return;
+                    }
+                }
+                require(false, "native settings button");
+            };
+            test("Cancel");
+            require(mode->isChecked(), "setting cancellation keeps Plate active");
+            test("Continue");
+            require(!mode->isChecked(), "setting continuation disables Plate");
+            plateMode(true);
+            test("Cancel");
+            OBSSourceAutoRelease pre = obs_frontend_get_current_preview_scene(),
+                                 pg = obs_frontend_get_current_scene();
+            require(pre && pre.Get() == pg.Get() && !qstrcmp(obs_source_get_name(pg), "Rehearsal"),
+                    "setup preserves monitors");
+            click("addLayer");
+            action(0, "remove");
+            require(!layers->findChild<QWidget *>("layerGrip0"), "remove empty without confirmation");
             screenshot("Guard-" + qEnvironmentVariable("PLATE_SCENES"));
             obs_remove_raw_video_callback(video, nullptr);
             blog(LOG_INFO, "[rehearsal] PASS duplication guard");
@@ -2602,11 +2560,6 @@ void start() {
         });
         return;
     }
-    if (qEnvironmentVariableIsSet("PLATE_PORTABLE")) {
-        portable(qEnvironmentVariable("PLATE_PORTABLE"));
-        return;
-    }
-#endif
     audio_convert_info ai{48000, AUDIO_FORMAT_FLOAT_PLANAR, SPEAKERS_STEREO};
     obs_add_raw_audio_callback(0, &ai, testAudio, nullptr);
     if (qEnvironmentVariableIsSet("PLATE_AUDIO")) {
@@ -2618,19 +2571,19 @@ void start() {
                 option(groupButton(0), "ungroup");
                 OBSSourceAutoRelease mic = obs_get_source_by_name("Presenter");
                 require(mic && obs_source_get_volume(mic) == .5f && std::abs(rightPeak - .03125f) < .002f &&
-                            tile(0, "Presenter")->accessibleName().contains("Used in Program") &&
+                            tile(0, "Presenter")->accessibleName().contains("Live on Program") &&
                             widget<QPushButton>("layout0")->accessibleName().startsWith("Quiet"),
                         "audio, source settings and layout order after restart");
                 click("layout0");
-                require(widget<QToolButton>("clearLayer0")->accessibleName().contains("Used in Preview"),
+                require(widget<QToolButton>("clearLayer0")->accessibleName().contains("Active in Preview"),
                         "restored Quiet layout");
                 click("layout3");
-                require(tile(0, "Presenter")->accessibleName().contains("Used in Preview") &&
-                            tile(0, "Guest")->accessibleName().contains("Used in Preview"),
+                require(tile(0, "Presenter")->accessibleName().contains("Active in Preview") &&
+                            tile(0, "Guest")->accessibleName().contains("Active in Preview"),
                         "restored pair");
                 click("layout2");
-                require(tile(0, "Presenter")->accessibleName().contains("Used in Preview") &&
-                            !tile(0, "Guest")->accessibleName().contains("Used in Preview"),
+                require(tile(0, "Presenter")->accessibleName().contains("Active in Preview") &&
+                            !tile(0, "Guest")->accessibleName().contains("Active in Preview"),
                         "restored mic selection");
                 mic = nullptr;
                 finish();
@@ -2660,7 +2613,7 @@ void start() {
             require(tile(2, "Split camera")->accessibleName().contains("Program"),
                     "layer order and tally restored");
             require(tile(1, "Maya Chen")->x() < tile(1, "Jonas Ellis")->x(), "shot order restored");
-            require(widget<QSlider>("thumbnailSize")->value() == 7 &&
+            require(widget<QSlider>("thumbnailSize")->value() == 60 &&
                         widget<QLabel>("summary3")->accessibleName().startsWith("Split slides") &&
                         !layers->findChild<QWidget *>("sourceTail3"),
                     "dock preferences restored");
@@ -2682,7 +2635,6 @@ void start() {
                     QTimer::singleShot(1200, [] {
                         require(sample("fallback").pixelColor(6, 6).green() < 10, "normal scene output");
                         plateMode(true);
-                        click("setup");
                         QTimer::singleShot(450, [] {
                             click("layout0");
                             take();
@@ -2696,7 +2648,7 @@ void start() {
         setup();
         QTimer::singleShot(650, [] {
             showDocks();
-            dropFile("slides.png", false);
+            dropFile("unsupported.xyz", false);
             obs_frontend_set_preview_program_mode(true);
             QTimer::singleShot(750, arrange);
         });

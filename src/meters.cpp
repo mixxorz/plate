@@ -30,7 +30,7 @@ class Strip : public QWidget {
     Strip(QWidget *picture, int column) : QWidget(picture) {
         setAttribute(Qt::WA_TransparentForMouseEvents);
         setObjectName("audioMeter");
-        setAccessibleName("Audio input level");
+        setAccessibleName("Audio input meter");
         move(2 + column * 10, 2);
         resize(5, picture->height() - 4);
     }

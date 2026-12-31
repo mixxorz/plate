@@ -139,7 +139,6 @@ def check(root, cmd, cwd, env, data):
             assert not dropped["independent"]
             if sys.platform.startswith("linux"):
                 movie, *layers = layers
-                assert movie["choices"][0]["mediaAudio"]
                 assert movie["choices"][0]["name"] == "Recording.mov"
                 recording, = [s for s in saved["sources"] if s["name"] == "Recording.mov"]
                 full, inset = movie["choices"]
@@ -164,24 +163,9 @@ def check(root, cmd, cwd, env, data):
             assert len(same_source) == 2 and same_source[0]["frame"] != same_source[1]["frame"]
         assert all(isinstance(tile, list) for p in stack["presets"] for tile in p["layout"].values())
 
-        # Reopen a v4 collection. Single choices and explicit clears must
-        # survive as lists, with the same tile IDs and no legacy names.
         ids = [(row["id"], [c["id"] for c in row["choices"]]) for row in layers]
         if not launch:
             original = ids, stack["presets"]
-            stack["version"] = 4
-            owner = {c["id"]: row["id"] for row in layers for c in row["choices"]}
-            for bus in ("preview", "program"):
-                stack[bus] = {owner[k]: [k, True, frame] for k, frame in stack[bus]}
-            stack["presets"] = [
-                dict(p, layout={k: v[0] if v else "" for k, v in p["layout"].items()})
-                for p in stack["presets"]
-            ]
-            for row in layers:
-                row["name"] = "Legacy layer"
-            stack["fallback"] = next(s["uuid"] for s in saved["sources"] if s["name"] == "Rehearsal")
-            saved["modules"]["plate"] = json.dumps(stack)
-            path.write_text(json.dumps(saved))
         else:
             assert (ids, stack["presets"]) == original
 
@@ -196,9 +180,9 @@ def check(root, cmd, cwd, env, data):
     saved = json.loads((root / "basic/scenes/Rehearsal.json").read_text())
     for name in ("Movie", "Capture"):
         source, = [s for s in saved["sources"] if s["name"] == name]
-        for scene in [s for s in saved["sources"] if s["name"] in ("Plate A", "Plate B")]:
+        for scene in [s for s in saved["sources"] if s["name"] in ("[Plate] Scene A", "[Plate] Scene B")]:
             refs = [i for i in scene["settings"]["items"] if i["name"] == name]
-            assert len(refs) == (1 if name == "Movie" else 2)
+            assert len(refs) == 1
             assert all(i["source_uuid"] == source["uuid"] for i in refs)
 
     for flag in ("off", "on"):
@@ -218,7 +202,7 @@ def check(root, cmd, cwd, env, data):
         assert not any(s["name"] == "Red" for s in saved["sources"])
         stack = json.loads(saved["modules"]["plate"])
         assert all(not layer.get("removed") for layer in stack["layers"])
-        assert list(stack["presets"][-1]["layout"].values()) == [[]]
+        assert [] in stack["presets"][-1]["layout"].values()
 
 
 if __name__ == "__main__":
@@ -273,33 +257,3 @@ if __name__ == "__main__":
         isolated_env["PLATE_REHEARSAL"] = str(home)
         run_obs(target, [obs], obs.parent.parent, isolated_env, home, mode)
     os.environ["PLATE_SCENES"] = "references"
-
-    scene = Path("basic/scenes/Rehearsal.json")
-    graphics = Path("plugin_config/plate/graphics")
-    for mode in ("prepare", "missing", "restored"):
-        target, env = isolated(home / mode)
-        if mode == "prepare":
-            original = target
-        else:
-            shutil.copy2(original / scene, target / scene)
-            for ini in ("user.ini", "global.ini"):
-                with (target / ini).open("a") as f:
-                    f.write("PreviewProgramMode=true\n")
-            assert len(list((original / graphics).glob("*.png"))) == 2
-            if mode == "restored":
-                shutil.copytree(original / graphics, target / graphics)
-        env.update(PLATE_REHEARSAL=str(home), PLATE_PORTABLE=mode)
-        run_obs(target, [obs], obs.parent.parent, env, home, mode)
-        if mode == "prepare":
-            # Recreate the previous review format without shipping an image generator.
-            saved = json.loads((original / scene).read_text())
-            stack = json.loads(saved["modules"]["plate"])
-            (original / graphics).mkdir(parents=True, exist_ok=True)
-            for layer in stack["layers"]:
-                tile, = layer["choices"]
-                source, = [s for s in saved["sources"] if s["uuid"] == tile["source"]]
-                shutil.copy2(source["settings"]["file"], original / graphics / (tile["id"] + ".png"))
-                source.update(id="plate_video", versioned_id="plate_video", settings={"asset": tile["id"]})
-                tile.update(source="", title=tile["name"] == "Maya Chen.png")
-            saved["modules"]["plate"] = json.dumps(stack)
-            (original / scene).write_text(json.dumps(saved))

@@ -27,7 +27,6 @@ void event(enum obs_frontend_event e, void *) {
 }
 } // namespace
 bool obs_module_load() {
-    plate::registerVideo();
     docks = std::make_unique<plate::Surface>();
     obs_frontend_add_save_callback(save, nullptr);
     obs_frontend_add_event_callback(event, nullptr);

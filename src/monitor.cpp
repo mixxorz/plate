@@ -34,8 +34,19 @@ void Monitor::update(const Mixer &m) {
     for (const auto &l : m.state.layers) {
         if (l.collapsed)
             continue;
+        for (const auto &id : l.removed.keys()) {
+            auto item = m.item(id);
+            auto *src = item ? obs_sceneitem_get_source(item) : nullptr;
+            if (!hasVideo(src))
+                continue;
+            QString key = obs_source_get_uuid(src);
+            if (!seen.contains(key)) {
+                seen.insert(key);
+                next.tiles.append(Tile{key, OBSSource(src)});
+            }
+        }
         for (const auto &c : l.choices) {
-            const auto key = c.source.isEmpty() ? c.asset() : c.source;
+            const auto key = c.source;
             if (seen.contains(key))
                 continue;
             auto source = m.choices().value(c.id);

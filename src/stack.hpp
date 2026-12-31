@@ -23,15 +23,8 @@ struct Frame {
     static Frame decode(QJsonArray);
 };
 struct Choice {
-    // Round-trip the original text metadata of legacy PNGs unchanged.
-    QString name, source, subtitle, id = uid();
-    bool title = false;
+    QString name, source, id = uid();
     Frame frame;
-    QString graphic;      // Legacy PNG shared between tile framings.
-    bool pending = false; // Migrated tile awaiting its first off-air write.
-    // Preserve the routing of older video-only tiles on load.
-    bool nativeAudio = true;
-    QString asset() const { return graphic.isEmpty() ? id : graphic; }
     Choice duplicate(QString label) const;
 };
 struct TileGroup {
@@ -82,7 +75,6 @@ struct Stack {
     static constexpr int minScale = 4, maxScale = 9;
     int thumbnailScale = 6; // 16 x 9 pixel units
     int live = 1;
-    bool fresh = false;
     QStringList order() const;
     void take();
     void reset();
@@ -91,15 +83,16 @@ struct Stack {
     void toggle(const Layer &, const QStringList &);
     QSet<QString> leaves(QSet<QString>) const;
     void restack(const Layer *only = nullptr);
-    int unsavableLane() const;
+    bool completeGroups();
+    bool retireRemoved();
     Layout memory() const;
     bool matches(const Layout &, const Bus &) const;
     Layout included(const Layout &) const;
     void recall(const Layout &);
-    QString moveTiles(const QSet<QString> &, int row, int gap, const QString &into = {});
-    QString removeTiles(const QSet<QString> &);
+    bool moveTiles(const QSet<QString> &, int row, int gap, const QString &into = {});
+    bool removeTiles(const QSet<QString> &);
     void erase(const QString &layer);
     QByteArray save() const;
-    bool load(const QByteArray &, QSize canvas = {1920, 1080});
+    bool load(const QByteArray &);
 };
 } // namespace plate

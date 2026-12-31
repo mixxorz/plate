@@ -1,4 +1,5 @@
 #pragma once
+#include "activation.hpp"
 #include "meters.hpp"
 #include "monitor.hpp"
 #include <QAction>
@@ -31,6 +32,10 @@ class Surface : public QObject {
     } layers, layouts;
     QPointer<QAction> mode;
     QByteArray saved;
+    StudioOptions options;
+    bool studioChecked = false;
+    bool ensureOptions();
+    void fail(QString, QString);
     void setMode(bool);
     void detach();
     bool eventFilter(QObject *, QEvent *) override;
@@ -39,17 +44,18 @@ class Surface : public QObject {
     std::unique_ptr<Mixer> mix;
     std::unique_ptr<Monitor> monitor;
     Meters meters;
-    QByteArray unavailable;
+
     QTimer timer;
     Frames cache;
     struct Thumbnail {
         QStringList keys, choices;
         QLabel *picture;
+        bool removed = false;
     };
     QList<Thumbnail> thumbnails;
     QSize videoSize;
     QPointer<QWidget> editor;
-    QString message;
+
     bool configured = false, refresh = false;
     void dropFiles(const QStringList &, const QPoint &);
     Panel panel(QString);
@@ -61,10 +67,10 @@ class Surface : public QObject {
     void removeTiles(QSet<QString> ids);
     void updatePicture(const Thumbnail &);
     void cueTile(QString, bool toggle);
-    void stage(const std::function<void(Stack &)> &);
-    void editLayer(QString, const std::function<void(Layer &, Stack &)> &);
-    void confirmRemoval(QString, std::function<void()>);
-    void ask(QString, QString, std::function<void(QString)>);
+    void stage(const std::function<void(Stack &)> &, bool cue = false);
+    void editLayer(QString, const std::function<void(Layer &, Stack &)> &, bool cue = false);
+    void confirmRemoval(QString, QString, std::function<void()>);
+    void ask(QString, QString, QString, std::function<void(QString)>, bool uniqueSource = false);
     void sourceMenu(QString, QPoint);
     void layerMenu(QString, QPoint);
     void groupMenu(QString, QPoint, QString);
