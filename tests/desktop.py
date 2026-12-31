@@ -209,6 +209,7 @@ for tag, files in json.loads(Path("tests/downloads.json").read_text()).items():
                 "/usr/bin:/bin" if mac else os.environ["SystemRoot"] + r"\System32"
             )
             if mac:
+                env["PLATE_TEST_BUILD"] = name
                 # Sample the unmodified OBS display before installing Plate.
                 run_obs(root, cmd, cwd, dict(env, PLATE_REHEARSAL=str(base), PLATE_BASELINE="1"),
                         base, "baseline")

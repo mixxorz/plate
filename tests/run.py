@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 
 def prepare(root):
@@ -82,12 +83,30 @@ def write_profile(root, swap=False):
     )
 
 
+def save_mac_crash(build, label, pid, log):
+    # Only the OBS process from this disposable runner and this launch.
+    folder = Path("build/crash") / f"{build}-{label}-{pid}"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "obs.log").write_text(log)
+    reports = Path.home() / "Library/Logs/DiagnosticReports"
+    for _ in range(20):
+        for path in reports.glob("OBS-*.ips"):
+            try:
+                report = json.loads(path.read_text().split("\n", 1)[1])
+            except (OSError, IndexError, ValueError):
+                continue  # ReportCrash may still be writing the report.
+            if report.get("pid") == pid and report.get("procName") == "OBS":
+                shutil.copy2(path, folder)
+                return
+        time.sleep(0.5)
+
+
 def run_obs(root, cmd, cwd, env, data, label):
     log = data / f"obs-{label}.log"
     old = set((root / "logs").glob("*.txt"))
     with log.open("wb") as f:
         try:
-            child = subprocess.run(
+            child = subprocess.Popen(
                 [
                     *cmd,
                     "--multi",
@@ -98,9 +117,11 @@ def run_obs(root, cmd, cwd, env, data, label):
                 env=env,
                 stdout=f,
                 stderr=subprocess.STDOUT,
-                timeout=300 if sys.platform == "darwin" else 180,
             )
+            child.wait(timeout=300 if sys.platform == "darwin" else 180)
         except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
             print(log.read_text(errors="replace")[-7000:], flush=True)
             raise
     text = log.read_text(errors="replace")
@@ -112,6 +133,8 @@ def run_obs(root, cmd, cwd, env, data, label):
         or "[rehearsal] FAIL" in text
         or "Not all sources were cleared" in text
     ):
+        if child.returncode and sys.platform == "darwin" and "PLATE_TEST_BUILD" in env:
+            save_mac_crash(env["PLATE_TEST_BUILD"], label, child.pid, text)
         print(text[-7000:], flush=True)
         raise RuntimeError(f"OBS failed ({child.returncode})")
     if label == "live":
