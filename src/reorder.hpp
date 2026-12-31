@@ -7,6 +7,7 @@
 
 namespace plate {
 class Surface;
+class DropMarker;
 // One gesture owner for the whole scrollable stack. Positions are in
 // content coordinates so a selection stays anchored while the view scrolls.
 class Reorder final : public QObject {
@@ -16,7 +17,8 @@ class Reorder final : public QObject {
     bool grid;
     QSet<QString> &selection;
     QString &anchor;
-    QWidget *marker, *pressed = nullptr;
+    DropMarker *marker;
+    QWidget *pressed = nullptr;
     QRubberBand *rubber;
     QTimer pan;
     int bank;

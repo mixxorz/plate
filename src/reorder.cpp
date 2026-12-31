@@ -2,14 +2,46 @@
 #include "surface.hpp"
 #include <QApplication>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QScrollBar>
 
 namespace plate {
+class DropMarker final : public QWidget {
+    bool join = false;
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        auto ink = palette().color(QPalette::WindowText);
+        if (!join) {
+            p.fillRect(rect(), ink);
+            return;
+        }
+        // The ring sits in the group's padding, outside the tally.
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(QPen(ink, 2));
+        p.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 8, 8);
+    }
+
+  public:
+    explicit DropMarker(QWidget *body) : QWidget(body) {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setObjectName("plateDropIndicator");
+        hide();
+    }
+    void place(QRect r, bool append = false) {
+        if (isVisible() && join == append && geometry() == r)
+            return;
+        join = append;
+        setGeometry(r);
+        raise();
+        show();
+    }
+};
+
 Reorder::Reorder(Surface &owner, QWidget *container, QWidget *layoutGrid)
     : QObject(container), surface(owner), body(container),
       scroll(layoutGrid ? owner.layouts.scroll : owner.layers.scroll), grid(layoutGrid),
       selection(grid ? owner.layoutSelection : owner.selection),
-      anchor(grid ? owner.layoutAnchor : owner.anchor), marker(new QWidget(container)),
+      anchor(grid ? owner.layoutAnchor : owner.anchor), marker(new DropMarker(container)),
       rubber(new QRubberBand(QRubberBand::Rectangle, container)), bank(owner.mix->route.preview) {
     if (layoutGrid) {
         layoutGrid->installEventFilter(this);
@@ -17,11 +49,6 @@ Reorder::Reorder(Surface &owner, QWidget *container, QWidget *layoutGrid)
     }
     body->installEventFilter(this);
     body->setFocusPolicy(Qt::ClickFocus);
-    marker->setAttribute(Qt::WA_TransparentForMouseEvents);
-    marker->setAutoFillBackground(true);
-    marker->setBackgroundRole(QPalette::WindowText);
-    marker->setObjectName("plateDropIndicator");
-    marker->hide();
     pan.setInterval(35);
     connect(&pan, &QTimer::timeout, this, [this] {
         auto *view = scroll->viewport();
@@ -101,7 +128,6 @@ void Reorder::click() {
     }
 }
 void Reorder::track() {
-    marker->hide();
     row = -1;
     auto p = body->mapFromGlobal(pointer);
     if (gesture == Marquee) {
@@ -124,7 +150,7 @@ void Reorder::track() {
     }
     auto *view = scroll->viewport();
     if (!view->rect().contains(view->mapFromGlobal(pointer)))
-        return;
+        return marker->hide();
     const auto visible = body->visibleRegion().boundingRect();
     if (gesture == LayerDrag) {
         gap = 0;
@@ -135,16 +161,16 @@ void Reorder::track() {
         }
         int to = gap > from ? gap - 1 : gap;
         if (to == from)
-            return;
+            return marker->hide();
         row = to;
         int y = gap ? rows.at(gap - 1).grip->geometry().bottom() + 1 : 0;
-        marker->setGeometry(1, qBound(visible.top(), y, visible.bottom() - 2), body->width() - 2, 3);
+        marker->place({1, qBound(visible.top(), y, visible.bottom() - 2), body->width() - 2, 3});
     } else if (grid) {
         // Use the actual wrapped button positions. The trailing space on
         // each line inserts after that line, even on a partial last row.
         const auto &buttons = rows.first().tiles;
         if (buttons.isEmpty())
-            return;
+            return marker->hide();
         row = 0;
         gap = 0;
         QRect target;
@@ -158,7 +184,7 @@ void Reorder::track() {
             ++gap;
         }
         int x = gap && buttons.at(gap - 1).bounds(body) == target ? target.right() + 1 : target.left() - 3;
-        marker->setGeometry(qBound(visible.left(), x, visible.right() - 2), target.top(), 3, target.height());
+        marker->place({qBound(visible.left(), x, visible.right() - 2), target.top(), 3, target.height()});
     } else {
         for (int i = 0; i < rows.size(); ++i) {
             const auto &lane = rows.at(i);
@@ -181,6 +207,22 @@ void Reorder::track() {
                 auto r = tile.bounds(body);
                 if (unit && tile.group)
                     r.setRight(tile.button->parentWidget()->geometry().right());
+                else if (tile.group) {
+                    const int edge = qBound(14, r.width() / 6, 26);
+                    if (r.adjusted(edge, 0, -edge, 0).contains(p)) {
+                        // Hidden children still have their catalog indices. Members
+                        // can be interleaved with unrelated tiles in the stack.
+                        int append = -1;
+                        for (const auto &child : lane.tiles)
+                            if (child.parent == tile.id && !child.exposed(body))
+                                append = child.after;
+                        if (append >= 0) {
+                            gap = append;
+                            into = tile.id;
+                            return marker->place(r.adjusted(-5, -5, 5, 5), true);
+                        }
+                    }
+                }
                 if (p.x() < r.center().x()) {
                     if (!tile.parent.isEmpty()) {
                         into = tile.parent;
@@ -195,14 +237,11 @@ void Reorder::track() {
                 if (!into.isEmpty() && p.x() > r.right() + 3)
                     into.clear();
             }
-            marker->setGeometry(qBound(visible.left(), x, visible.right() - 2), rect.top(), 3, rect.height());
-            break;
+            return marker->place(
+                {qBound(visible.left(), x, visible.right() - 2), rect.top(), 3, rect.height()});
         }
-        if (row < 0)
-            return;
+        marker->hide();
     }
-    marker->raise();
-    marker->show();
 }
 void Reorder::cancel() {
     if (!pressed)

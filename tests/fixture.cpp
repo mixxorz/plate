@@ -814,16 +814,82 @@ void editTiles() {
     require(!selected(first) && selected(last), "toggle one tile");
     key(Qt::Key_Escape);
     require(!selected(last) && !selected(tile(0, "Field")), "escape deselects");
+    makeGroup(1, "Maya Chen", "Jonas Ellis", "Speakers");
+    makeGroup(0, "Copy one", "Copy two", "Brand");
+    beginDrag(groupButton(0), groupButton(1), {});
+    auto *line = widget<QWidget>("plateDropIndicator");
+    require(line->width() == 3, "whole group can only reorder");
+    key(Qt::Key_Escape);
+    require(!line->isVisible(), "cancel clears insertion line");
+    releaseDrag();
+    option(groupButton(0), "ungroup");
+    first = tile(0, "Copy one");
+    last = tile(0, "Copy two");
     marquee(0, first);
     auto *area = layers->findChild<QWidget *>("plate-layers")->findChild<QScrollArea *>();
     require(selected(first) && selected(last) && !selected(tile(0, "Field")) &&
                 tile(0, "Field")->accessibleName().contains("Active in Preview"),
             "marquee preserves preview");
-    beginDrag(first, tile(1, "Maya Chen"), QPoint(18, 0));
+    auto *head = groupButton(1);
+    const auto before = head->geometry();
+    screenshot("Plate-Before");
+    beginDrag(first, head, {-head->width() / 2 + 5, 0});
+    auto *marker = widget<QWidget>("plateDropIndicator");
+    require(marker->width() == 3, "edge inserts beside group");
+    screenshot("Plate-Edge");
+    dropPoint = head->mapToGlobal(head->rect().center());
+    pointerEvent(QEvent::MouseMove, dropPoint);
+    require(marker->isVisible() && marker->width() > head->width() && marker->height() > head->height() &&
+                head->geometry() == before,
+            "center highlights whole group without resizing");
+    screenshot("Plate-Join");
+    pointerEvent(QEvent::MouseMove, layers->mapToGlobal(QPoint(1, 1)));
+    require(!marker->isVisible(), "leaving clears drop target");
+    pointerEvent(QEvent::MouseMove, dropPoint);
+    require(marker->isVisible(), "returning restores drop target");
     releaseDrag();
-    require(selected(tile(1, "Copy one")) && tile(1, "Copy one")->x() < tile(1, "Copy two")->x() &&
-                tile(1, "Maya Chen")->accessibleName().contains("Active in Preview"),
-            "move group between layers");
+    head = groupButton(1);
+    require(!head->findChild<QToolButton *>("expandGroup")->isChecked() &&
+                head->accessibleName().contains("Active in Preview"),
+            "joined group stays closed and staged");
+    screenshot("Plate-Joined");
+    option(head, "ungroup");
+    first = tile(1, "Copy one");
+    last = tile(1, "Copy two");
+    require(selected(first) && selected(last) && tile(1, "Jonas Ellis")->x() < first->x() &&
+                first->x() < last->x() && first->accessibleName().contains("Active in Preview") &&
+                last->accessibleName().contains("Active in Preview"),
+            "append in original order and activate");
+    // Both tiles precede the destination. Select in reverse to catch
+    // selection-order appends and off-by-two errors around the next tile.
+    makeGroup(1, "Copy one", "Copy two", "Brand");
+    auto *maya = tile(1, "Maya Chen");
+    maya->setFocus();
+    key(Qt::Key_Escape);
+    modifier(tile(1, "Jonas Ellis"), Qt::ControlModifier);
+    modifier(maya, Qt::ControlModifier);
+    beginDrag(maya, groupButton(1), {});
+    releaseDrag();
+    head = groupButton(1);
+    auto *arrow = head->findChild<QToolButton *>("expandGroup");
+    require(!arrow->isChecked(), "same-layer append stays closed");
+    arrow->click();
+    int x = head->x();
+    for (auto name : {"Copy one", "Copy two", "Maya Chen", "Jonas Ellis"}) {
+        auto *member = tile(1, name);
+        require(member->parentWidget() == head->parentWidget() && member->x() > x, "expanded member order");
+        x = member->x();
+    }
+    require(tile(1, "Ari Vega")->parentWidget() != head->parentWidget() &&
+                tile(1, "Ari Vega")->x() > head->parentWidget()->x(),
+            "following tile stays outside");
+    option(head, "ungroup");
+    tile(1, "Maya Chen")->click();
+    first = tile(1, "Copy one");
+    first->setFocus();
+    key(Qt::Key_Escape);
+    modifier(first, Qt::ControlModifier);
+    modifier(tile(1, "Copy two"), Qt::ControlModifier);
     key(Qt::Key_Backspace);
     auto *box = dialog<QMessageBox>();
     require(box->text().contains("2 selected tiles"), "one confirmation for the group");
@@ -2586,18 +2652,38 @@ void directSwitch(int step = 0) {
         require(color.green() > 235 && color.red() > 235 &&
                     groupButton(0)->accessibleName().contains("Live on Program"),
                 "grouping one live member takes whole group");
+        setTransition(true, 350);
+        beginDrag(tile(0, "Green"), groupButton(0), {});
+        releaseDrag();
+        break;
+    }
+    case 28:
+        require(color.green() > 235 && color.red() < 10 &&
+                    groupButton(0)->accessibleName().contains("Live on Program"),
+                "new rightmost member takes live over Yellow");
+        setTransition(false, 0);
+        click("clearLayer0");
+        break;
+    case 29:
+        require(color.green() < 10 && color.blue() < 10 && color.red() < 10, "clear appended group");
+        click("layout1");
+        break;
+    case 30: {
+        require(color.green() > 235 && color.red() < 10 &&
+                    groupButton(0)->accessibleName().contains("Live on Program"),
+                "previous layout recalls appended group");
         OBSSourceAutoRelease green = obs_get_source_by_name("Green");
         require(green, "native source before removal");
         obs_source_remove(green);
         break;
     }
-    case 28:
+    case 31:
         for (auto *b : layers->findChildren<QToolButton *>())
             require(!b->isVisible() || !b->accessibleName().startsWith("Green"),
                     "deleted source retires tile");
         obs_frontend_set_preview_program_mode(true);
         break;
-    case 29: {
+    case 32: {
         require(color.green() > 235 && color.red() > 235, "entered Studio on yellow");
         plateMode(false);
         OBSSourceAutoRelease pg = obs_frontend_get_current_scene();
@@ -2617,21 +2703,21 @@ void directSwitch(int step = 0) {
                 "adopt public staging in place");
         break;
     }
-    case 30:
+    case 33:
         require(color.green() > 235 && color.red() > 235, "private Program preserved");
         groupButton(0)->click();
         black();
         break;
-    case 31:
+    case 34:
         require(color.green() < 10 && color.red() < 10, "faded to black");
         plateMode(false);
         plateMode(true);
         break;
-    case 32:
+    case 35:
         require(color.green() < 10 && color.red() < 10, "Plate respects black");
         black();
         break;
-    case 33:
+    case 36:
         require(color.green() > 235 && color.red() > 235, "native return from black");
         click("clearLayer0");
         require(widget<QToolButton>("clearLayer0")->accessibleName().contains("Active in Preview"),

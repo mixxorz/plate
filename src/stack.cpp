@@ -247,8 +247,8 @@ bool Stack::moveTiles(const QSet<QString> &selected, int row, int gap, const QSt
             movingGroups << g;
             return true;
         });
-    // A child dropped on another expanded group joins it. Moving a
-    // whole group keeps its identity, including across layers.
+    // Only individual tiles join an existing group. Moving a whole
+    // group keeps its identity, including across layers.
     for (auto &l : layers)
         for (auto &g : l.groups) {
             g.members.removeIf([&](const QString &id) { return ids.contains(id); });
