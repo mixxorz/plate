@@ -262,12 +262,18 @@ class SourceTail final : public QLabel {
     QScrollArea *scroll;
     void alignButton() {
         // A longer neighbouring lane may have scrolled this lane to the left.
-        int left = scroll->horizontalScrollBar()->value() - x();
-        int offset = qBound(4, left + 4, width() - add->width());
-        add->move(offset, (height() - add->height()) / 2);
+        const int left = scroll->horizontalScrollBar()->value() - x();
+        const int first = qMax(0, left);
+        const int last = qMin(width(), left + scroll->viewport()->width());
+        // Keep the plus centered in a narrow sliver of visible lane.
+        const int inset = qMin(4, (last - first - add->width()) / 2);
+        add->move(first + inset, (height() - add->height()) / 2);
     }
     void resizeEvent(QResizeEvent *) override { alignButton(); }
-    void enterEvent(QEnterEvent *) override { add->show(); }
+    void enterEvent(QEnterEvent *) override {
+        alignButton();
+        add->show();
+    }
     void leaveEvent(QEvent *) override { add->setVisible(hasFocus()); }
     void focusInEvent(QFocusEvent *) override { add->show(); }
     void focusOutEvent(QFocusEvent *) override { add->setVisible(underMouse()); }
@@ -294,6 +300,7 @@ class SourceTail final : public QLabel {
 
         setMinimumSize(add->size() + QSize(8, 0));
         connect(scroll->horizontalScrollBar(), &QScrollBar::valueChanged, this, [this] { alignButton(); });
+        connect(scroll->horizontalScrollBar(), &QScrollBar::rangeChanged, this, [this] { alignButton(); });
     }
 };
 
